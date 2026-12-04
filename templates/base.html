@@ -34,7 +34,7 @@
                         {% with url_name=request.resolver_match.url_name %}
                             {% if user.is_lgu_admin %}
                                 <a href="{% url 'admin_panel' %}" class="nav-link {% if url_name == 'admin_panel' %}active{% endif %}">
-                                    LGU Dispatch Console
+                                    Dispatch Console
                                 </a>
                                 <a href="{% url 'dispatch_queue' %}" class="nav-link {% if url_name == 'dispatch_queue' or url_name == 'dispatch_resolve' %}active{% endif %}">
                                     Ticket Queue
@@ -43,28 +43,22 @@
                                 <a href="{% url 'dashboard' %}" class="nav-link {% if url_name == 'dashboard' %}active{% endif %}">
                                     Dashboard
                                 </a>
-                                <a href="{% url 'report_list' %}" class="nav-link {% if url_name == 'report_list' or url_name == 'report_detail' or url_name == 'report_update' or url_name == 'report_delete' %}active{% endif %}">
+                                <a href="{% url 'report_list' %}" class="nav-link {% if url_name == 'report_list' or url_name == 'report_create' or url_name == 'report_detail' or url_name == 'report_update' or url_name == 'report_delete' %}active{% endif %}">
                                     Hazard Feed
                                 </a>
-                                <a href="{% url 'report_create' %}" class="nav-link {% if url_name == 'report_create' %}active{% endif %}">
-                                    Report Hazard
-                                </a>
                             {% endif %}
-                            <a href="{% url 'profile' %}" class="nav-link {% if url_name == 'profile' or url_name == 'profile_edit' %}active{% endif %}">
-                                My Profile
+
+                            <span class="nav-divider" aria-hidden="true"></span>
+
+                            <a href="{% url 'profile' %}" class="user-chip {% if url_name == 'profile' or url_name == 'profile_edit' %}active{% endif %}" title="View your profile">
+                                {% if user.profile_photo %}
+                                    <img src="{{ user.profile_photo.url }}" alt="{{ user.username }}" class="avatar-sm">
+                                {% else %}
+                                    <span class="avatar-sm">{{ user.initials }}</span>
+                                {% endif %}
+                                <span>{{ user.first_name|default:user.username }}</span>
                             </a>
                         {% endwith %}
-
-                        <span class="nav-divider" aria-hidden="true"></span>
-
-                        <a href="{% url 'profile' %}" class="user-chip" title="{{ user.get_role_display }}">
-                            {% if user.profile_photo %}
-                                <img src="{{ user.profile_photo.url }}" alt="{{ user.username }}" class="avatar-sm">
-                            {% else %}
-                                <span class="avatar-sm">{{ user.initials }}</span>
-                            {% endif %}
-                            <span>{{ user.first_name|default:user.username }}</span>
-                        </a>
 
                         <form method="post" action="{% url 'logout' %}" class="nav-logout-form">
                             {% csrf_token %}

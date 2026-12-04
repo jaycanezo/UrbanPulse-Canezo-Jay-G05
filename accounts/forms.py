@@ -229,8 +229,30 @@ class CustomUserCreationForm(_CivicValidatedFormMixin, UserCreationForm):
         return user
 
 
+def _cebu_barangay_choices() -> list[tuple[str, str]]:
+    """Return dropdown choices populated from official Cebu City barangays."""
+    from reports.models import Barangay
+
+    names = list(Barangay.objects.order_by("name").values_list("name", flat=True))
+    return [("", "Select your Cebu City barangay"), *((name, name) for name in names)]
+
+
+def _validate_cebu_barangay(value: str) -> str:
+    """Ensure selected barangay belongs to the official Cebu City lookup table."""
+    from reports.models import Barangay
+
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    if not Barangay.objects.filter(name=cleaned).exists():
+        raise forms.ValidationError("Please select a valid Cebu City barangay from the list.")
+    return cleaned
+
+
 class CustomUserChangeForm(UserChangeForm):
     """Admin form for editing users including role and department."""
+
+    barangay = forms.ChoiceField(required=False, choices=[])
 
     class Meta(UserChangeForm.Meta):
         model = CustomUser
@@ -246,9 +268,19 @@ class CustomUserChangeForm(UserChangeForm):
             "profile_photo",
         )
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["barangay"].choices = _cebu_barangay_choices()
+
 
 class ProfileUpdateForm(_CivicValidatedFormMixin, forms.ModelForm):
     """Form for logged-in users to update their own profile details."""
+
+    barangay = forms.ChoiceField(
+        required=False,
+        choices=[],
+        error_messages={"invalid_choice": "Please select a valid Cebu City barangay from the list."},
+    )
 
     class Meta:
         model = CustomUser
@@ -256,6 +288,7 @@ class ProfileUpdateForm(_CivicValidatedFormMixin, forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["barangay"].choices = _cebu_barangay_choices()
         for field_name in ("email", "first_name", "last_name"):
             self.fields[field_name].required = True
         _style_form_fields(
@@ -265,9 +298,8 @@ class ProfileUpdateForm(_CivicValidatedFormMixin, forms.ModelForm):
                 "last_name": "Last name",
                 "email": "you@example.com",
                 "contact_number": "0917 123 4567",
-                "barangay": "e.g., Lahug",
             },
-            extra_attrs=_PROFILE_WIDGET_ATTRS,
+            extra_attrs={k: v for k, v in _PROFILE_WIDGET_ATTRS.items() if k != "barangay"},
         )
 
     def clean_email(self):
@@ -283,7 +315,7 @@ class ProfileUpdateForm(_CivicValidatedFormMixin, forms.ModelForm):
         return _clean_contact_number(self.cleaned_data.get("contact_number", ""))
 
     def clean_barangay(self):
-        return _clean_civic_label(self.cleaned_data.get("barangay", ""))
+        return _validate_cebu_barangay(self.cleaned_data.get("barangay", ""))
 
     def clean_profile_photo(self):
         photo = self.cleaned_data.get("profile_photo")
