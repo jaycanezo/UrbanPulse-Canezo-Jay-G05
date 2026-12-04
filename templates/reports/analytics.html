@@ -1,0 +1,280 @@
+{% extends "base.html" %}
+{% block title %}LGU Analytical Summary Reports | Urban Pulse{% endblock %}
+
+{% block content %}
+<section class="page-header page-header-lgu">
+    <div>
+        <div class="page-meta">
+            <span class="badge badge-amber">LGU Analytics</span>
+            {% if assigned_department %}
+                <span class="badge badge-slate">{{ assigned_department }}</span>
+            {% else %}
+                <span class="badge badge-slate">All Departments (Citywide)</span>
+            {% endif %}
+        </div>
+        <h1 class="page-title">Analytical Summary Reports</h1>
+        <p class="page-subtitle">
+            Multi-table overview of ticket volumes, resolution turnaround times, and hazard frequency across barangays, categories, and LGU offices.
+        </p>
+    </div>
+    <div class="hero-actions">
+        <a href="?{% if export_query %}{{ export_query }}&{% endif %}export=csv" class="btn btn-secondary">
+            Export CSV
+        </a>
+    </div>
+</section>
+
+<form method="get" class="card filter-bar" style="grid-template-columns: {% if filter_form.department %}1fr 1fr 1fr 1fr auto{% else %}1fr 1fr 1fr auto{% endif %};">
+    <div class="field-group">
+        <label for="id_period" class="field-label">Time Period</label>
+        {{ filter_form.period }}
+    </div>
+    {% if filter_form.department %}
+        <div class="field-group">
+            <label for="id_department" class="field-label">Department</label>
+            {{ filter_form.department }}
+        </div>
+    {% endif %}
+    <div class="field-group">
+        <label for="id_barangay" class="field-label">Barangay</label>
+        {{ filter_form.barangay }}
+    </div>
+    <div class="field-group">
+        <label for="id_category" class="field-label">Category</label>
+        {{ filter_form.category }}
+    </div>
+    <div class="hero-actions">
+        <button type="submit" class="btn btn-primary">Apply</button>
+        <a href="{% url 'lgu_analytics' %}" class="btn btn-ghost">Reset</a>
+    </div>
+</form>
+
+<section class="kpi-grid">
+    <div class="kpi-card">
+        <span class="kpi-label">Total Ticket Volume</span>
+        <div class="kpi-value">{{ summary.total_tickets }}</div>
+        <span class="kpi-meta">{{ summary.active_tickets }} open &middot; {{ summary.cancelled_tickets }} cancelled</span>
+    </div>
+
+    <div class="kpi-card">
+        <span class="kpi-label">Resolution Rate</span>
+        <div class="kpi-value">{{ summary.resolution_rate }}%</div>
+        <span class="kpi-meta">{{ summary.resolved_tickets }} resolved of {{ summary.total_tickets }} tickets</span>
+    </div>
+
+    <div class="kpi-card">
+        <span class="kpi-label">Avg Turnaround Time</span>
+        <div class="kpi-value">{{ summary.avg_turnaround_display }}</div>
+        <span class="kpi-meta">From submission to resolved log</span>
+    </div>
+
+    <div class="kpi-card">
+        <span class="kpi-label">Community Power-Ups</span>
+        <div class="kpi-value">{{ summary.total_votes }}</div>
+        <span class="kpi-meta">{{ summary.barangays_affected }} barangay{{ summary.barangays_affected|pluralize }} reported</span>
+    </div>
+</section>
+
+<div class="analytics-stack">
+    <section class="card">
+        <div class="card-header">
+            <div>
+                <h2 class="card-title">Ticket Status Distribution</h2>
+                <p class="card-subtitle">
+                    Most frequent hazard: <strong>{{ summary.top_category }}</strong> &middot;
+                    Highest-volume barangay: <strong>{{ summary.top_barangay }}</strong>
+                </p>
+            </div>
+        </div>
+
+        {% if summary.total_tickets %}
+            <div class="status-bar-track" role="img" aria-label="Ticket status breakdown bar">
+                {% for item in status_breakdown %}
+                    {% if item.count %}
+                        <div
+                            class="status-bar-seg seg-{{ item.slug }}"
+                            style="width: {{ item.pct }}%;"
+                            title="{{ item.label }}: {{ item.count }} ({{ item.pct }}%)"
+                        ></div>
+                    {% endif %}
+                {% endfor %}
+            </div>
+            <div class="status-legend">
+                {% for item in status_breakdown %}
+                    <span class="status-legend-item">
+                        <span class="legend-dot seg-{{ item.slug }}" aria-hidden="true"></span>
+                        <span><strong>{{ item.label }}:</strong> {{ item.count }} ({{ item.pct }}%)</span>
+                    </span>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="empty-state">
+                <p style="margin: 0; font-size: 0.9rem; color: var(--ink-secondary);">
+                    No hazard reports match the selected analytics filters.
+                </p>
+            </div>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-header">
+            <div>
+                <h2 class="card-title">Department Workload &amp; Turnaround</h2>
+                <p class="card-subtitle">Volume, backlog, and resolution speed grouped by responsible LGU office</p>
+            </div>
+        </div>
+
+        {% if by_department %}
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>LGU Department</th>
+                            <th>Total</th>
+                            <th>Open</th>
+                            <th>Resolved</th>
+                            <th>Resolution %</th>
+                            <th>Avg Turnaround</th>
+                            <th>Power-Ups</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in by_department %}
+                            <tr>
+                                <td>
+                                    <span class="badge {% if row.code == 'ALL' %}badge-teal{% else %}badge-slate{% endif %}" style="margin-right: 0.4rem;">{{ row.code }}</span>
+                                    <strong>{{ row.name }}</strong>
+                                </td>
+                                <td><strong>{{ row.total }}</strong></td>
+                                <td>{{ row.open_count }}</td>
+                                <td>{{ row.resolved_count }}</td>
+                                <td>{{ row.resolution_rate }}%</td>
+                                <td>{{ row.avg_turnaround_display }}</td>
+                                <td><span class="badge badge-amber">&#9650; {{ row.vote_count }}</span></td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="empty-state">
+                <p style="margin: 0; font-size: 0.9rem; color: var(--ink-secondary);">
+                    No department metrics available for the current filter selection.
+                </p>
+            </div>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-header">
+            <div>
+                <h2 class="card-title">Hazard Frequency &amp; Turnaround per Category</h2>
+                <p class="card-subtitle">Ranked by total reports submitted and community power-up urgency</p>
+            </div>
+        </div>
+
+        {% if by_category %}
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Hazard Category</th>
+                            <th>Office</th>
+                            <th>Volume &amp; Share</th>
+                            <th>Open</th>
+                            <th>Resolved</th>
+                            <th>Resolution %</th>
+                            <th>Avg Turnaround</th>
+                            <th>Power-Ups</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in by_category %}
+                            <tr>
+                                <td><strong>{{ row.name }}</strong></td>
+                                <td>
+                                    <span class="badge {% if row.department_code == 'All Depts' %}badge-teal{% else %}badge-slate{% endif %}">
+                                        {{ row.department_code }}
+                                    </span>
+                                </td>
+                                <td class="freq-cell">
+                                    <strong>{{ row.total }}</strong>
+                                    <span style="font-size: 0.78rem; color: var(--ink-muted);">({{ row.freq_pct }}%)</span>
+                                    <div class="freq-bar-track">
+                                        <div class="freq-bar-fill" style="width: {{ row.bar_pct }}%;"></div>
+                                    </div>
+                                </td>
+                                <td>{{ row.open_count }}</td>
+                                <td>{{ row.resolved_count }}</td>
+                                <td>{{ row.resolution_rate }}%</td>
+                                <td>{{ row.avg_turnaround_display }}</td>
+                                <td><span class="badge badge-amber">&#9650; {{ row.vote_count }}</span></td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="empty-state">
+                <p style="margin: 0; font-size: 0.9rem; color: var(--ink-secondary);">
+                    No category frequency data available for the current filter selection.
+                </p>
+            </div>
+        {% endif %}
+    </section>
+
+    <section class="card">
+        <div class="card-header">
+            <div>
+                <h2 class="card-title">Hazard Frequency &amp; Turnaround per Barangay</h2>
+                <p class="card-subtitle">Cebu City barangays ranked by incident volume and repair turnaround</p>
+            </div>
+        </div>
+
+        {% if by_barangay %}
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Barangay</th>
+                            <th>District</th>
+                            <th>Volume &amp; Share</th>
+                            <th>Open</th>
+                            <th>Resolved</th>
+                            <th>Resolution %</th>
+                            <th>Avg Turnaround</th>
+                            <th>Power-Ups</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in by_barangay %}
+                            <tr>
+                                <td><strong>{{ row.name }}</strong></td>
+                                <td><span class="badge badge-slate">{{ row.district_code }}</span></td>
+                                <td class="freq-cell">
+                                    <strong>{{ row.total }}</strong>
+                                    <span style="font-size: 0.78rem; color: var(--ink-muted);">({{ row.freq_pct }}%)</span>
+                                    <div class="freq-bar-track">
+                                        <div class="freq-bar-fill" style="width: {{ row.bar_pct }}%;"></div>
+                                    </div>
+                                </td>
+                                <td>{{ row.open_count }}</td>
+                                <td>{{ row.resolved_count }}</td>
+                                <td>{{ row.resolution_rate }}%</td>
+                                <td>{{ row.avg_turnaround_display }}</td>
+                                <td><span class="badge badge-amber">&#9650; {{ row.vote_count }}</span></td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <div class="empty-state">
+                <p style="margin: 0; font-size: 0.9rem; color: var(--ink-secondary);">
+                    No barangay frequency data available for the current filter selection.
+                </p>
+            </div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

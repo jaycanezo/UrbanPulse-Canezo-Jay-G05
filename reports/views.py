@@ -1,8 +1,11 @@
+import csv
+
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Case, Count, IntegerField, Q, Value, When
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -12,9 +15,11 @@ from django.views.generic import CreateView, DeleteView, DetailView, ListView, U
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import CustomUser
 
+from .analytics import build_lgu_analytics
 from .forms import (
     AdminReportRerouteForm,
     AdminStatusUpdateForm,
+    AnalyticsFilterForm,
     HazardReportForm,
     ReportFilterForm,
 )
@@ -493,3 +498,165 @@ class AdminReportRerouteView(_DepartmentReportAccessMixin, View):
         if can_admin_manage_report(request.user, report):
             return redirect("dispatch_resolve", pk=report.pk)
         return redirect("dispatch_queue")
+
+
+class LGUAnalyticsView(RoleRequiredMixin, View):
+    """Multi-table LGU analytical summary dashboard with CSV export."""
+
+    allowed_role = CustomUser.Role.ADMIN
+    template_name = "reports/analytics.html"
+
+    def _export_csv(self, analytics: dict) -> HttpResponse:
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="urbanpulse-lgu-analytics.csv"'
+        writer = csv.writer(response)
+
+        summary = analytics["summary"]
+        writer.writerow(["Urban Pulse — LGU Analytical Summary Report"])
+        writer.writerow(
+            [
+                "Scope",
+                str(analytics["assigned_department"])
+                if analytics["assigned_department"]
+                else "All Departments (Citywide)",
+            ]
+        )
+        writer.writerow([])
+
+        writer.writerow(["Overall Summary"])
+        writer.writerow(
+            [
+                "Total Tickets",
+                "Active Backlog",
+                "Resolved Tickets",
+                "Cancelled Tickets",
+                "Resolution Rate (%)",
+                "Avg Resolution Turnaround",
+                "Total Power-Up Votes",
+            ]
+        )
+        writer.writerow(
+            [
+                summary["total_tickets"],
+                summary["active_tickets"],
+                summary["resolved_tickets"],
+                summary["cancelled_tickets"],
+                summary["resolution_rate"],
+                summary["avg_turnaround_display"],
+                summary["total_votes"],
+            ]
+        )
+        writer.writerow([])
+
+        writer.writerow(["Department Performance"])
+        writer.writerow(
+            [
+                "Code",
+                "Department",
+                "Total Tickets",
+                "Open",
+                "Resolved",
+                "Resolution Rate (%)",
+                "Avg Turnaround",
+                "Power-Ups",
+            ]
+        )
+        for row in analytics["by_department"]:
+            writer.writerow(
+                [
+                    row["code"],
+                    row["name"],
+                    row["total"],
+                    row["open_count"],
+                    row["resolved_count"],
+                    row["resolution_rate"],
+                    row["avg_turnaround_display"],
+                    row["vote_count"],
+                ]
+            )
+        writer.writerow([])
+
+        writer.writerow(["Hazard Frequency per Category"])
+        writer.writerow(
+            [
+                "Category",
+                "Department",
+                "Total Tickets",
+                "Share (%)",
+                "Open",
+                "Resolved",
+                "Resolution Rate (%)",
+                "Avg Turnaround",
+                "Power-Ups",
+            ]
+        )
+        for row in analytics["by_category"]:
+            writer.writerow(
+                [
+                    row["name"],
+                    row["department_code"],
+                    row["total"],
+                    row["freq_pct"],
+                    row["open_count"],
+                    row["resolved_count"],
+                    row["resolution_rate"],
+                    row["avg_turnaround_display"],
+                    row["vote_count"],
+                ]
+            )
+        writer.writerow([])
+
+        writer.writerow(["Hazard Frequency per Barangay"])
+        writer.writerow(
+            [
+                "Barangay",
+                "District",
+                "Total Tickets",
+                "Share (%)",
+                "Open",
+                "Resolved",
+                "Resolution Rate (%)",
+                "Avg Turnaround",
+                "Power-Ups",
+            ]
+        )
+        for row in analytics["by_barangay"]:
+            writer.writerow(
+                [
+                    row["name"],
+                    row["district_code"],
+                    row["total"],
+                    row["freq_pct"],
+                    row["open_count"],
+                    row["resolved_count"],
+                    row["resolution_rate"],
+                    row["avg_turnaround_display"],
+                    row["vote_count"],
+                ]
+            )
+        return response
+
+    def get(self, request, *args, **kwargs):
+        analytics = build_lgu_analytics(request.user, request.GET)
+        if request.GET.get("export") == "csv":
+            return self._export_csv(analytics)
+
+        assigned_department = analytics["assigned_department"]
+        filter_form = AnalyticsFilterForm(
+            request.GET or None,
+            department_scope=assigned_department,
+            include_department_filter=(assigned_department is None),
+        )
+        params = request.GET.copy()
+        params.pop("export", None)
+        export_query = params.urlencode()
+
+        return render(
+            request,
+            self.template_name,
+            {
+                **analytics,
+                "filter_form": filter_form,
+                "export_query": export_query,
+            },
+        )
