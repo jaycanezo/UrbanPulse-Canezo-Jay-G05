@@ -78,21 +78,28 @@ class CoreFeatureHardeningTests(TestCase):
         self.client.force_login(self.citizen_a)
         photo = SimpleUploadedFile("pothole.png", b"\x89PNG\r\n\x1a\nfake", content_type="image/png")
 
-        response = self.client.post(
-            reverse("report_create"),
-            {
-                "barangay": self.barangay.pk,
-                "category": self.category.pk,
-                "landmark_desc": "Corner Salinas Drive near JY Square, deep pothole",
-                "photo": photo,
+        with TemporaryDirectory() as tmpdir, override_settings(
+            MEDIA_ROOT=tmpdir,
+            STORAGES={
+                "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+                "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
             },
-            follow=True,
-        )
-        report = HazardReport.objects.get(user=self.citizen_a)
-        self.assertRedirects(response, reverse("report_detail", kwargs={"pk": report.pk}))
-        self.assertEqual(report.status, HazardReport.Status.PENDING)
-        self.assertEqual(report.attachments.count(), 1)
-        self.assertContains(response, f"Hazard report #{report.report_id} submitted")
+        ):
+            response = self.client.post(
+                reverse("report_create"),
+                {
+                    "barangay": self.barangay.pk,
+                    "category": self.category.pk,
+                    "landmark_desc": "Corner Salinas Drive near JY Square, deep pothole",
+                    "photo": photo,
+                },
+                follow=True,
+            )
+            report = HazardReport.objects.get(user=self.citizen_a)
+            self.assertRedirects(response, reverse("report_detail", kwargs={"pk": report.pk}))
+            self.assertEqual(report.status, HazardReport.Status.PENDING)
+            self.assertEqual(report.attachments.count(), 1)
+            self.assertContains(response, f"Hazard report #{report.report_id} submitted")
 
     def test_create_report_invalid_inputs_rejected(self):
         self.client.force_login(self.citizen_a)
@@ -999,3 +1006,21 @@ class SupabaseStorageMediaTests(TestCase):
                     if call.args[0].get_method() == "POST"
                 ]
                 self.assertEqual(len(post_calls), 2)
+
+    def test_seed_demo_data_command_is_idempotent(self):
+        out1 = StringIO()
+        call_command("seed_demo_data", stdout=out1)
+        self.assertIn("7 new account(s), 8 new report(s)", out1.getvalue())
+
+        # Running a second time creates zero duplicates
+        out2 = StringIO()
+        call_command("seed_demo_data", stdout=out2)
+        self.assertIn("0 new account(s), 0 new report(s)", out2.getvalue())
+
+        self.assertTrue(User.objects.filter(username="citizen_demo", role=User.Role.CITIZEN).exists())
+        self.assertTrue(User.objects.filter(username="lgu_admin", role=User.Role.ADMIN).exists())
+        self.assertTrue(User.objects.filter(username="staff_depw", department="DEPW").exists())
+        self.assertTrue(User.objects.filter(username="staff_dps", department="DPS").exists())
+        self.assertTrue(User.objects.filter(username="staff_ccto", department="CCTO").exists())
+        self.assertTrue(User.objects.filter(username="staff_ccenro", department="CCENRO").exists())
+        self.assertEqual(HazardReport.objects.count(), 8)
