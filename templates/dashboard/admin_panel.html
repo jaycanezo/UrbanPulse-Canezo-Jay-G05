@@ -6,13 +6,20 @@
     <div>
         <div class="page-meta">
             <span class="badge badge-amber">{{ user.get_role_display }}</span>
-            {% if user.department %}
-                <span class="badge badge-slate">{{ user.department }}</span>
+            {% if assigned_department %}
+                <span class="badge badge-slate">{{ assigned_department }}</span>
+            {% else %}
+                <span class="badge badge-slate">All Departments (Citywide)</span>
             {% endif %}
         </div>
         <h1 class="page-title">LGU Administrative Dispatch Console</h1>
         <p class="page-subtitle">
-            Signed in as {{ user.get_full_name|default:user.username }}. Prioritize urgent hazard reports and track resolution transparency.
+            Signed in as {{ user.get_full_name|default:user.username }}.
+            {% if assigned_department %}
+                Showing hazard tickets routed to <strong>{{ assigned_department.code }}</strong> and shared citywide triage (Others).
+            {% else %}
+                Prioritize urgent hazard reports and track resolution transparency across all departments.
+            {% endif %}
         </p>
     </div>
     {% if user.is_staff %}
@@ -75,6 +82,7 @@
                             <tr>
                                 <td>
                                     <strong>#{{ report.report_id }} &mdash; {{ report.category.name }}</strong>
+                                    <span class="badge badge-slate" style="margin-left: 0.35rem; font-size: 0.7rem;">{{ report.category.department_short }}</span>
                                     <div style="font-size: 0.78rem; color: var(--ink-muted);">
                                         {{ report.landmark_desc|truncatechars:55 }}
                                     </div>

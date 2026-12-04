@@ -25,17 +25,52 @@ class Barangay(models.Model):
         return self.name
 
 
+class Department(models.Model):
+    """Lookup table for Cebu City LGU engineering and utility departments."""
+
+    department_id = models.AutoField(primary_key=True)
+    code = models.CharField(max_length=20, unique=True)
+    name = models.CharField(max_length=120, unique=True)
+    description = models.TextField(blank=True, null=True)
+
+    class Meta:
+        db_table = "department"
+        ordering = ["code"]
+        verbose_name_plural = "Departments"
+
+    def __str__(self) -> str:
+        return f"{self.code} — {self.name}"
+
+
 class HazardCategory(models.Model):
     """Lookup table for civic infrastructure hazard types."""
 
     category_id = models.AutoField(primary_key=True)
     name = models.CharField(max_length=100, unique=True)
     description = models.TextField(blank=True, null=True)
+    department = models.ForeignKey(
+        Department,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_column="department_id",
+        related_name="categories",
+    )
 
     class Meta:
         db_table = "hazard_category"
         ordering = ["name"]
         verbose_name_plural = "Hazard Categories"
+
+    @property
+    def department_short(self) -> str:
+        return self.department.code if self.department_id else "All Departments"
+
+    @property
+    def department_label(self) -> str:
+        if self.department_id:
+            return f"{self.department.code} — {self.department.name}"
+        return "All Departments (Citywide Triage)"
 
     def __str__(self) -> str:
         return self.name
@@ -104,6 +139,10 @@ class HazardReport(models.Model):
     @property
     def can_citizen_delete(self) -> bool:
         return self.status in {self.Status.PENDING, self.Status.CANCELLED}
+
+    @property
+    def can_admin_reroute(self) -> bool:
+        return self.status not in {self.Status.RESOLVED, self.Status.CANCELLED}
 
     def __str__(self) -> str:
         return f"#{self.report_id} — {self.category.name} ({self.barangay.name})"

@@ -61,6 +61,13 @@ class ProfileView(LoginRequiredMixin, DetailView):
     def get_object(self, queryset=None):
         return self.request.user
 
+    def get_context_data(self, **kwargs):
+        from reports.routing import get_user_department
+
+        context = super().get_context_data(**kwargs)
+        context["assigned_department"] = get_user_department(self.request.user)
+        return context
+
 
 class ProfileUpdateView(LoginRequiredMixin, UpdateView):
     """Allows a logged-in user to edit only their own profile."""
