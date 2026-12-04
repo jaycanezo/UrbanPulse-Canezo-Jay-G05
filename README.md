@@ -4,7 +4,7 @@ Urban Pulse is a full-stack Django and PostgreSQL (Supabase) web application con
 
 ## Tech Stack
 - **Backend & Frontend:** Full-Stack Django 6.1 (Django Templates + CSS)
-- **Database:** PostgreSQL (Supabase) via `psycopg` & `dj-database-url`
+- **Database & Cloud Media:** PostgreSQL (Supabase) via `psycopg` & `dj-database-url`, plus Supabase Storage (`urbanpulse/storage.py`) for `profile_photo` and `report_attachment` uploads
 
 ## Local Setup
 
@@ -24,8 +24,20 @@ Urban Pulse is a full-stack Django and PostgreSQL (Supabase) web application con
    DEBUG=True
    ALLOWED_HOSTS=127.0.0.1,localhost
    DATABASE_URL=postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-1-ap-northeast-1.pooler.supabase.com:5432/postgres
+   SUPABASE_URL=https://[PROJECT-REF].supabase.co
+   SUPABASE_KEY=your-supabase-service-role-or-secret-key
+   SUPABASE_STORAGE_BUCKET=urbanpulse-media
    ```
-4. **Apply migrations and run the development server:**
+4. **Configure Supabase Storage Bucket (Cloud Media):**
+   - In the Supabase Dashboard, go to **Storage → New bucket**, name it `urbanpulse-media` (matching `SUPABASE_STORAGE_BUCKET`), and toggle **Public bucket** ON so profile photos and hazard attachments render in the browser.
+   - Paste your project URL into `SUPABASE_URL` and your server-side **service_role / secret** key (from **Project Settings → API Keys**) into `SUPABASE_KEY` in `.env` (never commit `.env`).
+   - To migrate any existing local files from `media/` into Supabase Storage, run:
+     ```powershell
+     py manage.py migrate_media_to_supabase --dry-run
+     py manage.py migrate_media_to_supabase
+     ```
+   *(If `SUPABASE_URL` or `SUPABASE_KEY` is left blank, Django safely falls back to local `FileSystemStorage`.)*
+5. **Apply migrations and run the development server:**
    ```powershell
    py manage.py migrate
    py manage.py createsuperuser
