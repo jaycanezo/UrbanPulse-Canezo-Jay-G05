@@ -8,8 +8,8 @@ Urban Pulse is a full-stack Django and PostgreSQL (Supabase) web application con
 - **Production Hosting & Serving:** Render Web Service, Gunicorn WSGI server, and WhiteNoise compressed static file serving
 
 ## Live Deployment
-- **Deployment Link:** *(To be updated immediately after Render Web Service creation)*
-- **GitHub Repository:** https://github.com/jaycanezo/UrbanPulse-Ca-ezo-Jay-G05
+- **Deployment Link:** https://urbanpulse-ivr1.onrender.com
+- **GitHub Repository:** https://github.com/jaycanezo/UrbanPulse-Canezo-Jay-G05
 
 ## Test Accounts per Role (Demo Credentials Only)
 Run `python manage.py seed_demo_data` once against the hosted database to create idempotent demo accounts and realistic Cebu City sample reports:
@@ -43,8 +43,8 @@ Run `python manage.py seed_demo_data` once against the hosted database to create
    - `PYTHON_VERSION` = `3.13.5`
    - `DEBUG` = `False`
    - `SECRET_KEY` = *(strong randomly generated Django secret key)*
-   - `ALLOWED_HOSTS` = `<your-app>.onrender.com` *(Render's `RENDER_EXTERNAL_HOSTNAME` is also added automatically)*
-   - `CSRF_TRUSTED_ORIGINS` = `https://<your-app>.onrender.com`
+   - `ALLOWED_HOSTS` = `urbanpulse-ivr1.onrender.com` *(Render's `RENDER_EXTERNAL_HOSTNAME` is also added automatically)*
+   - `CSRF_TRUSTED_ORIGINS` = `https://urbanpulse-ivr1.onrender.com`
    - `DATABASE_URL` = *(Supabase PostgreSQL Session Pooler URI)*
    - `SUPABASE_URL` = `https://<project-ref>.supabase.co`
    - `SUPABASE_KEY` = *(Supabase secret / `service_role` key)*
