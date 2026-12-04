@@ -6,6 +6,7 @@
     <div>
         <div class="page-meta">
             <span class="badge status-{{ report.status|lower }}">{{ report.get_status_display }}</span>
+            <span class="badge {% if report.category.department %}badge-slate{% else %}badge-teal{% endif %}">{{ report.category.department_short }}</span>
             <span class="badge badge-slate">Brgy. {{ report.barangay.name }}</span>
             <span class="badge badge-amber">&#9650; {{ report.vote_count }} Power-Up{{ report.vote_count|pluralize }}</span>
         </div>
@@ -40,6 +41,11 @@
                 </div>
             </div>
 
+            <div class="info-tile" style="margin-bottom: 0.9rem;">
+                <div class="info-label">Assigned LGU Office</div>
+                <div class="info-value">{{ report.category.department_label }}</div>
+            </div>
+
             <div class="info-tile">
                 <div class="info-label">Street &amp; Landmark Description</div>
                 <div class="info-value" style="font-weight: 500; white-space: pre-line;">{{ report.landmark_desc }}</div>
@@ -72,11 +78,19 @@
                     {% for log in report.status_history.all %}
                         <li class="timeline-item">
                             <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem;">
-                                <span class="badge status-{{ log.new_status|lower }}">{{ log.get_new_status_display }}</span>
+                                {% if log.old_status == log.new_status %}
+                                    <span class="badge badge-amber">Rerouted</span>
+                                {% else %}
+                                    <span class="badge status-{{ log.new_status|lower }}">{{ log.get_new_status_display }}</span>
+                                {% endif %}
                                 <span style="font-size: 0.78rem; color: var(--ink-muted);">{{ log.changed_at|date:"M d, Y H:i" }}</span>
                             </div>
                             <div style="font-size: 0.84rem; color: var(--ink-secondary);">
-                                Changed from <strong>{{ log.get_old_status_display }}</strong> by
+                                {% if log.old_status == log.new_status %}
+                                    Reassigned while <strong>{{ log.get_new_status_display }}</strong> by
+                                {% else %}
+                                    Changed from <strong>{{ log.get_old_status_display }}</strong> by
+                                {% endif %}
                                 {% if log.changed_by %}{{ log.changed_by.get_full_name|default:log.changed_by.username }}{% else %}System{% endif %}
                             </div>
                             {% if log.remarks %}
@@ -95,22 +109,68 @@
         </div>
     </div>
 
-    <aside class="card card-elevated">
-        <div class="card-header">
-            <div>
-                <h2 class="card-title">Update Ticket Status</h2>
-                <p class="card-subtitle">Every change is logged with your name and timestamp</p>
+    <aside style="display: flex; flex-direction: column; gap: 1.25rem;">
+        <div class="card card-elevated">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title">Update Ticket Status</h2>
+                    <p class="card-subtitle">Every change is logged with your name and timestamp</p>
+                </div>
             </div>
+
+            <form method="post" action="{% url 'dispatch_resolve' report.pk %}" class="form-stack js-validated-form" novalidate>
+                {% csrf_token %}
+
+                {% if form.non_field_errors %}
+                    <div class="alert alert-error" role="alert">
+                        <div class="alert-body">
+                            <div>
+                                {% for error in form.non_field_errors %}
+                                    <div>{{ error }}</div>
+                                {% endfor %}
+                            </div>
+                        </div>
+                    </div>
+                {% endif %}
+
+                <div class="field-group">
+                    <label for="{{ form.new_status.id_for_label }}" class="field-label">
+                        {{ form.new_status.label }}
+                    </label>
+                    {{ form.new_status }}
+                    {% for error in form.new_status.errors %}
+                        <span class="field-error">{{ error }}</span>
+                    {% endfor %}
+                </div>
+
+                <div class="field-group">
+                    <label for="{{ form.remarks.id_for_label }}" class="field-label">
+                        {{ form.remarks.label }}
+                    </label>
+                    {{ form.remarks }}
+                    <span class="field-help">Required when marking a ticket Resolved or Cancelled (5-500 characters).</span>
+                    {% for error in form.remarks.errors %}
+                        <span class="field-error">{{ error }}</span>
+                    {% endfor %}
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-block">Save Status Update</button>
+            </form>
         </div>
 
-        <form method="post" class="form-stack js-validated-form" novalidate>
-            {% csrf_token %}
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title">Reroute Hazard / Office</h2>
+                    <p class="card-subtitle">Reclassify if the citizen selected the wrong hazard category</p>
+                </div>
+            </div>
 
-            {% if form.non_field_errors %}
-                <div class="alert alert-error" role="alert">
+            {% if reroute_form.non_field_errors %}
+                <div class="alert alert-error" role="alert" style="margin-bottom: 0.9rem;">
                     <div class="alert-body">
                         <div>
-                            {% for error in form.non_field_errors %}
+                            {% for error in reroute_form.non_field_errors %}
                                 <div>{{ error }}</div>
                             {% endfor %}
                         </div>
@@ -118,29 +178,42 @@
                 </div>
             {% endif %}
 
-            <div class="field-group">
-                <label for="{{ form.new_status.id_for_label }}" class="field-label">
-                    {{ form.new_status.label }}
-                </label>
-                {{ form.new_status }}
-                {% for error in form.new_status.errors %}
-                    <span class="field-error">{{ error }}</span>
-                {% endfor %}
-            </div>
+            {% if report.can_admin_reroute %}
+                <form method="post" action="{% url 'dispatch_reroute' report.pk %}" class="form-stack js-validated-form" novalidate>
+                    {% csrf_token %}
 
-            <div class="field-group">
-                <label for="{{ form.remarks.id_for_label }}" class="field-label">
-                    {{ form.remarks.label }}
-                </label>
-                {{ form.remarks }}
-                <span class="field-help">Required when marking a ticket Resolved or Cancelled (5-500 characters).</span>
-                {% for error in form.remarks.errors %}
-                    <span class="field-error">{{ error }}</span>
-                {% endfor %}
-            </div>
+                    <div class="field-group">
+                        <label for="{{ reroute_form.new_category.id_for_label }}" class="field-label">
+                            {{ reroute_form.new_category.label }}
+                        </label>
+                        {{ reroute_form.new_category }}
+                        <span class="field-help">Currently routed to {{ report.category.name }} ({{ report.category.department_short }}).</span>
+                        {% for error in reroute_form.new_category.errors %}
+                            <span class="field-error">{{ error }}</span>
+                        {% endfor %}
+                    </div>
 
-            <button type="submit" class="btn btn-primary btn-block">Save Status Update</button>
-        </form>
+                    <div class="field-group">
+                        <label for="{{ reroute_form.reroute_remarks.id_for_label }}" class="field-label">
+                            {{ reroute_form.reroute_remarks.label }}
+                        </label>
+                        {{ reroute_form.reroute_remarks }}
+                        <span class="field-help">Logged in the audit trail for citizen and receiving office transparency (5-500 characters).</span>
+                        {% for error in reroute_form.reroute_remarks.errors %}
+                            <span class="field-error">{{ error }}</span>
+                        {% endfor %}
+                    </div>
+
+                    <button type="submit" class="btn btn-secondary btn-block">Reroute Ticket</button>
+                </form>
+            {% else %}
+                <div class="empty-state">
+                    <p style="margin: 0; font-size: 0.86rem; color: var(--ink-secondary);">
+                        This ticket is <strong>{{ report.get_status_display }}</strong> and can no longer be rerouted.
+                    </p>
+                </div>
+            {% endif %}
+        </div>
     </aside>
 </section>
 {% endblock %}

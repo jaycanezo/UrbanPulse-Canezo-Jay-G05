@@ -57,7 +57,7 @@
         {% if profile_user.is_lgu_admin %}
             <div class="info-tile">
                 <div class="info-label">LGU Department</div>
-                <div class="info-value">{{ profile_user.department|default:"Municipal Operations" }}</div>
+                <div class="info-value">{{ assigned_department|default:"All Departments (Citywide Oversight)" }}</div>
             </div>
         {% else %}
             <div class="info-tile">

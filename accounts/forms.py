@@ -249,10 +249,39 @@ def _validate_cebu_barangay(value: str) -> str:
     return cleaned
 
 
+def _lgu_department_choices() -> list[tuple[str, str]]:
+    """Return dropdown choices populated from seeded Cebu City LGU departments."""
+    from reports.models import Department
+
+    departments = list(Department.objects.order_by("code").values_list("code", "name"))
+    return [
+        ("", "All Departments (Citywide Oversight)"),
+        *((code, f"{code} — {name}") for code, name in departments),
+    ]
+
+
+def _validate_lgu_department(value: str) -> str:
+    """Ensure selected LGU department belongs to the Department lookup table or is blank."""
+    from reports.models import Department
+
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    if not Department.objects.filter(code__iexact=cleaned).exists():
+        raise forms.ValidationError("Please select a valid LGU department from the list.")
+    return Department.objects.get(code__iexact=cleaned).code
+
+
 class CustomUserChangeForm(UserChangeForm):
     """Admin form for editing users including role and department."""
 
     barangay = forms.ChoiceField(required=False, choices=[])
+    department = forms.ChoiceField(
+        required=False,
+        choices=[],
+        help_text="Assign an LGU staff user to a specific department, or leave blank for citywide oversight.",
+        error_messages={"invalid_choice": "Please select a valid LGU department from the list."},
+    )
 
     class Meta(UserChangeForm.Meta):
         model = CustomUser
@@ -271,6 +300,10 @@ class CustomUserChangeForm(UserChangeForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["barangay"].choices = _cebu_barangay_choices()
+        self.fields["department"].choices = _lgu_department_choices()
+
+    def clean_department(self):
+        return _validate_lgu_department(self.cleaned_data.get("department", ""))
 
 
 class ProfileUpdateForm(_CivicValidatedFormMixin, forms.ModelForm):

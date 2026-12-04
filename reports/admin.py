@@ -2,12 +2,19 @@ from django.contrib import admin
 
 from .models import (
     Barangay,
+    Department,
     HazardCategory,
     HazardReport,
     PowerUpVote,
     ReportAttachment,
     TicketStatusHistory,
 )
+
+
+@admin.register(Department)
+class DepartmentAdmin(admin.ModelAdmin):
+    list_display = ["department_id", "code", "name", "description"]
+    search_fields = ["code", "name"]
 
 
 @admin.register(Barangay)
@@ -18,7 +25,8 @@ class BarangayAdmin(admin.ModelAdmin):
 
 @admin.register(HazardCategory)
 class HazardCategoryAdmin(admin.ModelAdmin):
-    list_display = ["category_id", "name", "description"]
+    list_display = ["category_id", "name", "department", "description"]
+    list_filter = ["department"]
     search_fields = ["name"]
 
 

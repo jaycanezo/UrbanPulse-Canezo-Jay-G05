@@ -4,7 +4,14 @@ from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .models import Barangay, HazardCategory, HazardReport, PowerUpVote, TicketStatusHistory
+from .models import (
+    Barangay,
+    Department,
+    HazardCategory,
+    HazardReport,
+    PowerUpVote,
+    TicketStatusHistory,
+)
 
 User = get_user_model()
 
@@ -389,3 +396,249 @@ class CoreFeatureHardeningTests(TestCase):
         rendered = render_to_string("500.html", {})
         self.assertIn("Something Went Wrong", rendered)
         self.assertIn('href="/"', rendered)
+
+
+class DepartmentRoutingAndRerouteTests(TestCase):
+    def setUp(self):
+        self.citizen = User.objects.create_user(
+            username="cebu_citizen",
+            email="cebu.citizen@example.com",
+            password="StrongPassword123!",
+            first_name="Carlo",
+            last_name="Reyes",
+            barangay="Lahug",
+            role=User.Role.CITIZEN,
+        )
+        self.depw_staff = User.objects.create_user(
+            username="staff_depw",
+            email="depw@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Engr",
+            last_name="Navarro",
+            department="DEPW",
+            role=User.Role.ADMIN,
+        )
+        self.dps_staff = User.objects.create_user(
+            username="staff_dps",
+            email="dps@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Liza",
+            last_name="Gomez",
+            department="DPS",
+            role=User.Role.ADMIN,
+        )
+        self.ccenro_staff = User.objects.create_user(
+            username="staff_ccenro",
+            email="ccenro@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Rico",
+            last_name="Bautista",
+            department="CCENRO",
+            role=User.Role.ADMIN,
+        )
+        self.ccto_staff = User.objects.create_user(
+            username="staff_ccto",
+            email="ccto@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Dante",
+            last_name="Lim",
+            department="CCTO",
+            role=User.Role.ADMIN,
+        )
+        self.citywide_admin = User.objects.create_user(
+            username="citywide_ops",
+            email="ops@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Elena",
+            last_name="Villanueva",
+            department="",
+            role=User.Role.ADMIN,
+        )
+        self.barangay = Barangay.objects.get(name="Lahug")
+        self.cat_pothole = HazardCategory.objects.get(name="Pothole / Road Damage")
+        self.cat_manhole = HazardCategory.objects.get(name="Open Manhole / Utility Hazard")
+        self.cat_streetlight = HazardCategory.objects.get(name="Broken Streetlight")
+        self.cat_traffic = HazardCategory.objects.get(name="Traffic Signal Malfunction")
+        self.cat_garbage = HazardCategory.objects.get(name="Garbage / Illegal Dumping")
+        self.cat_others = HazardCategory.objects.get(name="Others")
+
+    def test_cebu_city_departments_and_categories_seeded(self):
+        codes = set(Department.objects.values_list("code", flat=True))
+        self.assertEqual(codes, {"DEPW", "DPS", "CCTO", "CCENRO"})
+        self.assertEqual(self.cat_pothole.department.code, "DEPW")
+        self.assertEqual(self.cat_manhole.department.code, "DPS")
+        self.assertEqual(self.cat_streetlight.department.code, "DPS")
+        self.assertEqual(self.cat_traffic.department.code, "CCTO")
+        self.assertEqual(self.cat_garbage.department.code, "CCENRO")
+        self.assertIsNone(self.cat_others.department)
+
+        # Citizen report form lists 'Others' at the bottom of the dropdown
+        self.client.force_login(self.citizen)
+        res = self.client.get(reverse("report_create"))
+        categories = list(res.context["form"].fields["category"].queryset)
+        self.assertEqual(categories[-1].name, "Others")
+
+    def test_department_dispatch_queue_and_admin_panel_scoping(self):
+        r_depw = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.barangay,
+            category=self.cat_pothole,
+            landmark_desc="Deep pothole near IT Park main entrance",
+        )
+        r_dps = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.barangay,
+            category=self.cat_manhole,
+            landmark_desc="Uncovered manhole along Salinas Drive",
+        )
+        r_ccenro = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.barangay,
+            category=self.cat_garbage,
+            landmark_desc="Uncollected garbage pile near public market corner",
+        )
+        r_others = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.barangay,
+            category=self.cat_others,
+            landmark_desc="Unusual loose metal fencing beside pedestrian overpass",
+        )
+
+        # DPS staff sees Open Manhole (DPS) + Others, NOT Pothole (DEPW) or Garbage (CCENRO)
+        self.client.force_login(self.dps_staff)
+        q_dps = self.client.get(reverse("dispatch_queue"))
+        ids_dps = {r.pk for r in q_dps.context["reports"]}
+        self.assertEqual(ids_dps, {r_dps.pk, r_others.pk})
+        panel_dps = self.client.get(reverse("admin_panel"))
+        self.assertEqual(panel_dps.context["total_reports"], 2)
+
+        # CCENRO staff sees Garbage (CCENRO) + Others
+        self.client.force_login(self.ccenro_staff)
+        q_ccenro = self.client.get(reverse("dispatch_queue"))
+        ids_ccenro = {r.pk for r in q_ccenro.context["reports"]}
+        self.assertEqual(ids_ccenro, {r_ccenro.pk, r_others.pk})
+
+        # Cross-department resolve/reroute returns 403
+        self.assertEqual(
+            self.client.get(reverse("dispatch_resolve", kwargs={"pk": r_depw.pk})).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("dispatch_reroute", kwargs={"pk": r_dps.pk}),
+                {
+                    "new_category": self.cat_garbage.pk,
+                    "reroute_remarks": "Trying unauthorized reroute",
+                },
+            ).status_code,
+            403,
+        )
+
+        # Citywide admin sees all 4 reports and can filter by department
+        self.client.force_login(self.citywide_admin)
+        q_all = self.client.get(reverse("dispatch_queue"))
+        self.assertEqual({r.pk for r in q_all.context["reports"]}, {r_depw.pk, r_dps.pk, r_ccenro.pk, r_others.pk})
+        depw_dept = Department.objects.get(code="DEPW")
+        q_depw_filter = self.client.get(reverse("dispatch_queue"), {"department": depw_dept.pk})
+        self.assertEqual({r.pk for r in q_depw_filter.context["reports"]}, {r_depw.pk})
+
+    def test_department_reroute_transfers_ownership_and_logs_audit_trail(self):
+        # Citizen mistakenly files an open manhole under Pothole / Road Damage (DEPW)
+        report = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.barangay,
+            category=self.cat_pothole,
+            landmark_desc="Open manhole cover missing beside sidewalk",
+        )
+
+        # Citizen blocked (403) and GET rejected (405)
+        self.client.force_login(self.citizen)
+        self.assertEqual(
+            self.client.post(
+                reverse("dispatch_reroute", kwargs={"pk": report.pk}),
+                {"new_category": self.cat_manhole.pk, "reroute_remarks": "Citizen attempt"},
+            ).status_code,
+            403,
+        )
+
+        self.client.force_login(self.depw_staff)
+        self.assertEqual(
+            self.client.get(reverse("dispatch_reroute", kwargs={"pk": report.pk})).status_code,
+            405,
+        )
+
+        # Validation rejects same category or missing reason
+        res_same = self.client.post(
+            reverse("dispatch_reroute", kwargs={"pk": report.pk}),
+            {"new_category": self.cat_pothole.pk, "reroute_remarks": "Same category"},
+        )
+        self.assertEqual(res_same.status_code, 200)
+        self.assertContains(res_same, "Please select a different hazard category")
+
+        res_no_reason = self.client.post(
+            reverse("dispatch_reroute", kwargs={"pk": report.pk}),
+            {"new_category": self.cat_manhole.pk, "reroute_remarks": ""},
+        )
+        self.assertEqual(res_no_reason.status_code, 200)
+        self.assertContains(res_no_reason, "This field is required")
+
+        # Valid reroute from DEPW -> DPS transfers ownership and redirects DEPW to queue
+        res_ok = self.client.post(
+            reverse("dispatch_reroute", kwargs={"pk": report.pk}),
+            {
+                "new_category": self.cat_manhole.pk,
+                "reroute_remarks": "Actual issue is an uncovered manhole handled by DPS.",
+            },
+            follow=True,
+        )
+        self.assertRedirects(res_ok, reverse("dispatch_queue"))
+        report.refresh_from_db()
+        self.assertEqual(report.category_id, self.cat_manhole.pk)
+
+        # Audit log recorded cleanly
+        log = report.status_history.first()
+        self.assertIsNotNone(log)
+        self.assertEqual(log.changed_by, self.depw_staff)
+        self.assertIn("Pothole / Road Damage (DEPW)", log.remarks)
+        self.assertIn("Open Manhole / Utility Hazard (DPS)", log.remarks)
+
+        # DEPW can no longer access ticket (403); DPS can now access and manage it (200)
+        self.assertEqual(
+            self.client.get(reverse("dispatch_resolve", kwargs={"pk": report.pk})).status_code,
+            403,
+        )
+        self.client.force_login(self.dps_staff)
+        res_dps = self.client.get(reverse("dispatch_resolve", kwargs={"pk": report.pk}))
+        self.assertEqual(res_dps.status_code, 200)
+        self.assertContains(res_dps, "Rerouted")
+
+        # Resolved tickets cannot be rerouted
+        report.status = HazardReport.Status.RESOLVED
+        report.save(update_fields=["status"])
+        res_closed = self.client.post(
+            reverse("dispatch_reroute", kwargs={"pk": report.pk}),
+            {
+                "new_category": self.cat_traffic.pk,
+                "reroute_remarks": "Attempting reroute after resolution",
+            },
+        )
+        self.assertContains(res_closed, "Resolved or cancelled tickets are closed and cannot be rerouted.")
+
+    def test_others_ticket_visible_to_all_and_reroutable(self):
+        others_report = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.barangay,
+            category=self.cat_others,
+            landmark_desc="Overflowing garbage near drainage canal",
+        )
+        self.client.force_login(self.ccto_staff)
+        res = self.client.post(
+            reverse("dispatch_reroute", kwargs={"pk": others_report.pk}),
+            {
+                "new_category": self.cat_garbage.pk,
+                "reroute_remarks": "Sanitation concern; assigning to CCENRO.",
+            },
+        )
+        self.assertRedirects(res, reverse("dispatch_queue"))
+        others_report.refresh_from_db()
+        self.assertEqual(others_report.category_id, self.cat_garbage.pk)

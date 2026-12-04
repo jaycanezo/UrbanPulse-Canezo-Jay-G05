@@ -268,3 +268,26 @@ class AccountsAuthAndProfileTests(TestCase):
         )
         self.assertEqual(res_oversized.status_code, 200)
         self.assertContains(res_oversized, "Profile photo must be 5 MB or smaller.")
+
+    def test_admin_user_change_form_restricts_department_to_seeded_offices(self):
+        from .forms import CustomUserChangeForm
+
+        form = CustomUserChangeForm(instance=self.admin)
+        choice_codes = {code for code, _ in form.fields["department"].choices}
+        self.assertEqual(choice_codes, {"", "DEPW", "DPS", "CCTO", "CCENRO"})
+
+        bad_form = CustomUserChangeForm(
+            data={
+                "username": self.admin.username,
+                "email": self.admin.email,
+                "first_name": self.admin.first_name,
+                "last_name": self.admin.last_name,
+                "role": User.Role.ADMIN,
+                "department": "INVALID_OFFICE",
+                "contact_number": "",
+                "barangay": "",
+            },
+            instance=self.admin,
+        )
+        self.assertFalse(bad_form.is_valid())
+        self.assertIn("department", bad_form.errors)
