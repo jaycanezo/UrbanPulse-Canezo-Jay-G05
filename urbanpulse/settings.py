@@ -135,6 +135,25 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Supabase Storage for persistent cloud media hosting (profile_photo & report_attachment)
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+SUPABASE_STORAGE_BUCKET = os.environ.get("SUPABASE_STORAGE_BUCKET", "urbanpulse-media").strip()
+USE_SUPABASE_STORAGE = bool(SUPABASE_URL and SUPABASE_KEY and SUPABASE_STORAGE_BUCKET)
+
+STORAGES = {
+    "default": {
+        "BACKEND": (
+            "urbanpulse.storage.SupabaseStorage"
+            if USE_SUPABASE_STORAGE
+            else "django.core.files.storage.FileSystemStorage"
+        ),
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
+
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration

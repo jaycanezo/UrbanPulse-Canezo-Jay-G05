@@ -1,11 +1,20 @@
 from datetime import timedelta
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import urllib.error
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+
+from urbanpulse.storage import SupabaseStorage
 
 from .models import (
     Barangay,
@@ -13,6 +22,7 @@ from .models import (
     HazardCategory,
     HazardReport,
     PowerUpVote,
+    ReportAttachment,
     TicketStatusHistory,
 )
 
@@ -788,3 +798,204 @@ class LGUAnalyticsTests(TestCase):
         self.assertEqual(res_depw.context["summary"]["total_tickets"], 2)
         self.assertEqual(res_depw.context["summary"]["resolved_tickets"], 1)
         self.assertEqual(res_depw.context["summary"]["avg_turnaround_display"], "10.0 hrs")
+
+
+class _MockHTTPResponse:
+    def __init__(self, status=200, body=b"", headers=None):
+        self.status = status
+        self._body = body
+        self.headers = headers or {}
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class SupabaseStorageMediaTests(TestCase):
+    def setUp(self):
+        self.storage = SupabaseStorage(
+            supabase_url="https://demo-project.supabase.co",
+            supabase_key="test-secret-key",
+            bucket_name="urbanpulse-media",
+        )
+        self.citizen = User.objects.create_user(
+            username="cloud_citizen",
+            email="cloud.citizen@example.com",
+            password="StrongPassword123!",
+            first_name="Marco",
+            last_name="Silva",
+            barangay="Lahug",
+            role=User.Role.CITIZEN,
+        )
+        self.barangay = Barangay.objects.get(name="Lahug")
+        self.category = HazardCategory.objects.get(name="Pothole / Road Damage")
+
+    def test_storage_key_normalization_max_length_and_traversal_protection(self):
+        with self.assertRaises(SuspiciousFileOperation):
+            self.storage._normalize_name("../secret.png")
+
+        unique_name = self.storage.get_available_name(r"profile_photos\My Avatar (1).PNG", max_length=100)
+        self.assertTrue(unique_name.startswith("profile_photos/My_Avatar_1_"))
+        self.assertTrue(unique_name.endswith(".png"))
+        self.assertLessEqual(len(unique_name), 100)
+
+        long_name = self.storage.get_available_name("profile_photos/" + ("a" * 120) + ".jpg", max_length=100)
+        self.assertLessEqual(len(long_name), 100)
+        self.assertTrue(long_name.endswith(".jpg"))
+
+    @patch("urbanpulse.storage.urllib.request.urlopen")
+    def test_storage_save_url_exists_open_and_delete(self, mock_urlopen):
+        captured_requests = []
+
+        def fake_urlopen(req, timeout=30):
+            captured_requests.append(req)
+            if req.get_method() == "GET":
+                return _MockHTTPResponse(status=200, body=b"\x89PNGdata")
+            if req.get_method() == "HEAD" and "missing" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            if req.get_method() == "DELETE" and "missing" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return _MockHTTPResponse(status=200, body=b"{}", headers={"Content-Length": "8"})
+
+        mock_urlopen.side_effect = fake_urlopen
+
+        uploaded = SimpleUploadedFile("road.png", b"\x89PNGdata", content_type="image/png")
+        saved_key = self.storage.save("report_attachments/road.png", uploaded)
+        self.assertTrue(saved_key.startswith("report_attachments/road_"))
+
+        upload_req = captured_requests[0]
+        self.assertEqual(upload_req.get_method(), "POST")
+        self.assertEqual(
+            upload_req.full_url,
+            f"https://demo-project.supabase.co/storage/v1/object/urbanpulse-media/{saved_key}",
+        )
+        self.assertEqual(upload_req.get_header("Authorization"), "Bearer test-secret-key")
+        self.assertEqual(upload_req.get_header("Apikey"), "test-secret-key")
+        self.assertEqual(upload_req.get_header("X-upsert"), "true")
+
+        # Modern sb_secret_ keys authenticate via apikey header without Bearer JWT header
+        modern_storage = SupabaseStorage(
+            supabase_url="https://demo-project.supabase.co",
+            supabase_key="sb_secret_demo123",
+            bucket_name="urbanpulse-media",
+        )
+        modern_headers = modern_storage._auth_headers()
+        self.assertEqual(modern_headers, {"apikey": "sb_secret_demo123"})
+
+        self.assertEqual(
+            self.storage.url(saved_key),
+            f"https://demo-project.supabase.co/storage/v1/object/public/urbanpulse-media/{saved_key}",
+        )
+        self.assertTrue(self.storage.exists(saved_key))
+        self.assertFalse(self.storage.exists("report_attachments/missing.png"))
+        self.assertEqual(self.storage.open(saved_key).read(), b"\x89PNGdata")
+        self.storage.delete(saved_key)
+        self.storage.delete("report_attachments/missing.png")
+
+    @override_settings(
+        SUPABASE_URL="https://demo-project.supabase.co",
+        SUPABASE_KEY="test-secret-key",
+        SUPABASE_STORAGE_BUCKET="urbanpulse-media",
+        STORAGES={
+            "default": {"BACKEND": "urbanpulse.storage.SupabaseStorage"},
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        },
+    )
+    @patch("urbanpulse.storage.urllib.request.urlopen")
+    def test_profile_photo_and_report_attachment_upload_to_supabase(self, mock_urlopen):
+        mock_urlopen.return_value = _MockHTTPResponse(status=200, body=b"{}")
+        self.client.force_login(self.citizen)
+
+        # 1. Profile photo upload renders public Supabase URL
+        avatar = SimpleUploadedFile("avatar.png", b"\x89PNG\r\n\x1a\navatar", content_type="image/png")
+        res_profile = self.client.post(
+            reverse("profile_edit"),
+            {
+                "first_name": "Marco",
+                "last_name": "Silva",
+                "email": "cloud.citizen@example.com",
+                "contact_number": "09171234567",
+                "barangay": "Lahug",
+                "profile_photo": avatar,
+            },
+            follow=True,
+        )
+        self.citizen.refresh_from_db()
+        self.assertTrue(
+            self.citizen.profile_photo.url.startswith(
+                "https://demo-project.supabase.co/storage/v1/object/public/urbanpulse-media/profile_photos/"
+            )
+        )
+        self.assertContains(res_profile, self.citizen.profile_photo.url)
+
+        # 2. Hazard report attachment upload renders public Supabase URL
+        evidence = SimpleUploadedFile("crack.png", b"\x89PNG\r\n\x1a\ncrack", content_type="image/png")
+        res_report = self.client.post(
+            reverse("report_create"),
+            {
+                "barangay": self.barangay.pk,
+                "category": self.category.pk,
+                "landmark_desc": "Large asphalt crack beside Lahug Barangay Hall",
+                "photo": evidence,
+            },
+            follow=True,
+        )
+        att = ReportAttachment.objects.get(report__user=self.citizen)
+        self.assertTrue(
+            att.file_url.url.startswith(
+                "https://demo-project.supabase.co/storage/v1/object/public/urbanpulse-media/report_attachments/"
+            )
+        )
+        self.assertContains(res_report, att.file_url.url)
+        self.assertEqual(mock_urlopen.call_count, 2)
+
+    @patch("urbanpulse.storage.urllib.request.urlopen")
+    def test_migrate_media_to_supabase_command(self, mock_urlopen):
+        def fake_urlopen(req, timeout=30):
+            if req.get_method() == "HEAD":
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return _MockHTTPResponse(status=200, body=b"{}")
+
+        mock_urlopen.side_effect = fake_urlopen
+
+        with TemporaryDirectory() as tmpdir:
+            media_dir = Path(tmpdir)
+            (media_dir / "profile_photos").mkdir(parents=True)
+            (media_dir / "report_attachments").mkdir(parents=True)
+            (media_dir / "profile_photos" / "marco.png").write_bytes(b"\x89PNGavatar")
+            (media_dir / "report_attachments" / "hazard.png").write_bytes(b"\x89PNGhazard")
+
+            User.objects.filter(pk=self.citizen.pk).update(profile_photo="profile_photos/marco.png")
+            report = HazardReport.objects.create(
+                user=self.citizen,
+                barangay=self.barangay,
+                category=self.category,
+                landmark_desc="Local attachment waiting for cloud migration",
+            )
+            ReportAttachment.objects.create(report=report, file_url="report_attachments/hazard.png")
+
+            with override_settings(
+                MEDIA_ROOT=media_dir,
+                SUPABASE_URL="https://demo-project.supabase.co",
+                SUPABASE_KEY="test-secret-key",
+                SUPABASE_STORAGE_BUCKET="urbanpulse-media",
+            ):
+                dry_out = StringIO()
+                call_command("migrate_media_to_supabase", "--dry-run", stdout=dry_out)
+                self.assertIn("[DRY RUN]", dry_out.getvalue())
+                self.assertEqual(mock_urlopen.call_count, 0)
+
+                live_out = StringIO()
+                call_command("migrate_media_to_supabase", stdout=live_out)
+                self.assertIn("2 uploaded, 0 skipped, 0 missing locally.", live_out.getvalue())
+                post_calls = [
+                    call.args[0]
+                    for call in mock_urlopen.call_args_list
+                    if call.args[0].get_method() == "POST"
+                ]
+                self.assertEqual(len(post_calls), 2)
