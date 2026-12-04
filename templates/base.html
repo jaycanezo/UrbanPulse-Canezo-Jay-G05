@@ -36,8 +36,11 @@
                                 <a href="{% url 'admin_panel' %}" class="nav-link {% if url_name == 'admin_panel' %}active{% endif %}">
                                     Dispatch Console
                                 </a>
-                                <a href="{% url 'dispatch_queue' %}" class="nav-link {% if url_name == 'dispatch_queue' or url_name == 'dispatch_resolve' %}active{% endif %}">
+                                <a href="{% url 'dispatch_queue' %}" class="nav-link {% if url_name == 'dispatch_queue' or url_name == 'dispatch_resolve' or url_name == 'dispatch_reroute' %}active{% endif %}">
                                     Ticket Queue
+                                </a>
+                                <a href="{% url 'lgu_analytics' %}" class="nav-link {% if url_name == 'lgu_analytics' %}active{% endif %}">
+                                    Analytics
                                 </a>
                             {% else %}
                                 <a href="{% url 'dashboard' %}" class="nav-link {% if url_name == 'dashboard' %}active{% endif %}">

@@ -181,6 +181,41 @@ class AdminReportRerouteForm(_CivicValidatedFormMixin, forms.Form):
         return cleaned_data
 
 
+class AnalyticsFilterForm(forms.Form):
+    """Filter form for the LGU Analytical Summary Reports dashboard."""
+
+    period = forms.ChoiceField(
+        choices=[
+            ("", "All Time"),
+            ("7", "Last 7 Days"),
+            ("30", "Last 30 Days"),
+            ("90", "Last 90 Days"),
+        ],
+        required=False,
+    )
+    barangay = forms.ModelChoiceField(
+        queryset=Barangay.objects.all(),
+        required=False,
+        empty_label="All Barangays",
+    )
+    category = forms.ModelChoiceField(
+        queryset=HazardCategory.objects.none(),
+        required=False,
+        empty_label="All Categories",
+    )
+
+    def __init__(self, *args, department_scope=None, include_department_filter=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["category"].queryset = ordered_categories_queryset(department=department_scope)
+        if include_department_filter:
+            self.fields["department"] = forms.ModelChoiceField(
+                queryset=Department.objects.all(),
+                required=False,
+                empty_label="All Departments",
+            )
+        _style_form_fields(self)
+
+
 class AdminStatusUpdateForm(_CivicValidatedFormMixin, forms.Form):
     """LGU Admin form to update ticket status and log transparent dispatch remarks."""
 

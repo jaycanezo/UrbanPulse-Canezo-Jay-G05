@@ -1,8 +1,11 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from .models import (
     Barangay,
@@ -642,3 +645,146 @@ class DepartmentRoutingAndRerouteTests(TestCase):
         self.assertRedirects(res, reverse("dispatch_queue"))
         others_report.refresh_from_db()
         self.assertEqual(others_report.category_id, self.cat_garbage.pk)
+
+
+class LGUAnalyticsTests(TestCase):
+    def setUp(self):
+        self.citizen = User.objects.create_user(
+            username="analytics_citizen",
+            email="analytics.citizen@example.com",
+            password="StrongPassword123!",
+            first_name="Nora",
+            last_name="Tan",
+            barangay="Lahug",
+            role=User.Role.CITIZEN,
+        )
+        self.depw_staff = User.objects.create_user(
+            username="analytics_depw",
+            email="analytics.depw@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Engr",
+            last_name="Ramos",
+            department="DEPW",
+            role=User.Role.ADMIN,
+        )
+        self.citywide_admin = User.objects.create_user(
+            username="analytics_ops",
+            email="analytics.ops@cebucity.gov.ph",
+            password="StrongPassword123!",
+            first_name="Sofia",
+            last_name="Diaz",
+            department="",
+            role=User.Role.ADMIN,
+        )
+        self.brgy_lahug = Barangay.objects.get(name="Lahug")
+        self.brgy_mabolo = Barangay.objects.get(name="Mabolo")
+        self.cat_pothole = HazardCategory.objects.get(name="Pothole / Road Damage")
+        self.cat_streetlight = HazardCategory.objects.get(name="Broken Streetlight")
+        self.cat_others = HazardCategory.objects.get(name="Others")
+
+    def test_analytics_access_control(self):
+        url = reverse("lgu_analytics")
+        self.assertRedirects(self.client.get(url), f"{reverse('login')}?next={url}")
+
+        self.client.force_login(self.citizen)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+        self.client.force_login(self.citywide_admin)
+        res = self.client.get(url)
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, "Analytical Summary Reports")
+
+    def test_analytics_multi_table_volumes_turnaround_scoping_and_csv(self):
+        now = timezone.now()
+
+        # Report 1 (DEPW, Lahug, RESOLVED in 10 hours, 1 vote)
+        r1 = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.brgy_lahug,
+            category=self.cat_pothole,
+            landmark_desc="Pothole along Gorordo Avenue near crossing",
+            status=HazardReport.Status.RESOLVED,
+        )
+        HazardReport.objects.filter(pk=r1.pk).update(created_at=now - timedelta(hours=20))
+        log1 = TicketStatusHistory.objects.create(
+            report=r1,
+            changed_by=self.depw_staff,
+            old_status=HazardReport.Status.SCHEDULED,
+            new_status=HazardReport.Status.RESOLVED,
+            remarks="Asphalt patched cleanly.",
+        )
+        TicketStatusHistory.objects.filter(pk=log1.pk).update(changed_at=now - timedelta(hours=10))
+        PowerUpVote.objects.create(user=self.citizen, report=r1)
+
+        # Report 2 (DPS, Mabolo, RESOLVED in 20 hours)
+        r2 = HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.brgy_mabolo,
+            category=self.cat_streetlight,
+            landmark_desc="Streetlamp flickering near Mabolo Church",
+            status=HazardReport.Status.RESOLVED,
+        )
+        HazardReport.objects.filter(pk=r2.pk).update(created_at=now - timedelta(hours=30))
+        log2 = TicketStatusHistory.objects.create(
+            report=r2,
+            changed_by=self.citywide_admin,
+            old_status=HazardReport.Status.REVIEW,
+            new_status=HazardReport.Status.RESOLVED,
+            remarks="LED lamp replaced by DPS.",
+        )
+        TicketStatusHistory.objects.filter(pk=log2.pk).update(changed_at=now - timedelta(hours=10))
+
+        # Report 3 (Others, Lahug, PENDING)
+        HazardReport.objects.create(
+            user=self.citizen,
+            barangay=self.brgy_lahug,
+            category=self.cat_others,
+            landmark_desc="Loose signage pole beside Lahug waiting shed",
+            status=HazardReport.Status.PENDING,
+        )
+
+        # Citywide Admin sees all 3 reports; average turnaround = (10 + 20) / 2 = 15.0 hrs
+        self.client.force_login(self.citywide_admin)
+        res = self.client.get(reverse("lgu_analytics"))
+        self.assertEqual(res.status_code, 200)
+        summary = res.context["summary"]
+        self.assertEqual(summary["total_tickets"], 3)
+        self.assertEqual(summary["resolved_tickets"], 2)
+        self.assertEqual(summary["active_tickets"], 1)
+        self.assertEqual(summary["total_votes"], 1)
+        self.assertAlmostEqual(summary["avg_turnaround_hours"], 15.0, places=1)
+        self.assertEqual(summary["avg_turnaround_display"], "15.0 hrs")
+        self.assertEqual(summary["top_barangay"], "Lahug")
+
+        # Verify Barangay frequency ordering (Lahug: 2, Mabolo: 1)
+        by_barangay = res.context["by_barangay"]
+        self.assertEqual(by_barangay[0]["name"], "Lahug")
+        self.assertEqual(by_barangay[0]["total"], 2)
+        self.assertEqual(by_barangay[0]["avg_turnaround_display"], "10.0 hrs")
+        self.assertEqual(by_barangay[1]["name"], "Mabolo")
+        self.assertEqual(by_barangay[1]["total"], 1)
+        self.assertEqual(by_barangay[1]["avg_turnaround_display"], "20.0 hrs")
+
+        # Malformed filter params do not crash
+        res_bad = self.client.get(
+            reverse("lgu_analytics"),
+            {"period": "invalid", "barangay": "abc", "category": "-9", "department": "zzz"},
+        )
+        self.assertEqual(res_bad.status_code, 200)
+
+        # CSV export downloads cleanly with accurate rows
+        res_csv = self.client.get(reverse("lgu_analytics"), {"export": "csv"})
+        self.assertEqual(res_csv.status_code, 200)
+        self.assertIn("text/csv", res_csv["Content-Type"])
+        csv_body = res_csv.content.decode("utf-8")
+        self.assertIn("Urban Pulse", csv_body)
+        self.assertIn("15.0 hrs", csv_body)
+        self.assertIn("Lahug", csv_body)
+
+        # DEPW-scoped staff only sees DEPW + Others (2 reports, avg turnaround = 10.0 hrs)
+        self.client.force_login(self.depw_staff)
+        res_depw = self.client.get(reverse("lgu_analytics"))
+        self.assertEqual(res_depw.status_code, 200)
+        self.assertEqual(res_depw.context["summary"]["total_tickets"], 2)
+        self.assertEqual(res_depw.context["summary"]["resolved_tickets"], 1)
+        self.assertEqual(res_depw.context["summary"]["avg_turnaround_display"], "10.0 hrs")
