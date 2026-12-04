@@ -58,10 +58,9 @@ class SupabaseStorage(Storage):
         return f"{self.supabase_url}/storage/v1/object/{bucket}/{encoded_key}"
 
     def _auth_headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {
-            "Authorization": f"Bearer {self.supabase_key}",
-            "apikey": self.supabase_key,
-        }
+        headers = {"apikey": self.supabase_key}
+        if not self.supabase_key.startswith(("sb_secret_", "sb_publishable_")):
+            headers["Authorization"] = f"Bearer {self.supabase_key}"
         if extra:
             headers.update(extra)
         return headers

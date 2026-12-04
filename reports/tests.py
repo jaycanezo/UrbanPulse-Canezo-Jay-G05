@@ -878,6 +878,15 @@ class SupabaseStorageMediaTests(TestCase):
         self.assertEqual(upload_req.get_header("Apikey"), "test-secret-key")
         self.assertEqual(upload_req.get_header("X-upsert"), "true")
 
+        # Modern sb_secret_ keys authenticate via apikey header without Bearer JWT header
+        modern_storage = SupabaseStorage(
+            supabase_url="https://demo-project.supabase.co",
+            supabase_key="sb_secret_demo123",
+            bucket_name="urbanpulse-media",
+        )
+        modern_headers = modern_storage._auth_headers()
+        self.assertEqual(modern_headers, {"apikey": "sb_secret_demo123"})
+
         self.assertEqual(
             self.storage.url(saved_key),
             f"https://demo-project.supabase.co/storage/v1/object/public/urbanpulse-media/{saved_key}",
