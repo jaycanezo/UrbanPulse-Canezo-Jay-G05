@@ -213,7 +213,7 @@ class AccountsAuthAndProfileTests(TestCase):
     def test_profile_edit_enforces_barangay_and_photo_validation(self):
         self.client.force_login(self.citizen)
 
-        # Reject XSS/invalid characters in barangay & digits in first_name
+        # Reject non-Cebu City barangay & digits in first_name
         res_bad_fields = self.client.post(
             reverse("profile_edit"),
             {
@@ -221,15 +221,20 @@ class AccountsAuthAndProfileTests(TestCase):
                 "last_name": "Dela Cruz",
                 "email": "juan@example.com",
                 "contact_number": "09171234567",
-                "barangay": "<script>alert(1)</script>",
+                "barangay": "Makati",
             },
         )
         self.assertEqual(res_bad_fields.status_code, 200)
         self.assertContains(res_bad_fields, "is-invalid")
         self.assertContains(
             res_bad_fields,
-            "Use 2-100 valid characters (letters, numbers, spaces, and standard punctuation only).",
+            "Please select a valid Cebu City barangay from the list.",
         )
+
+        # Verify profile_edit renders a <select> dropdown for Cebu City barangays
+        res_form = self.client.get(reverse("profile_edit"))
+        self.assertContains(res_form, '<select name="barangay"')
+        self.assertContains(res_form, "Tisa")
 
         # Reject non-image extension
         bad_file = SimpleUploadedFile("note.txt", b"hello", content_type="text/plain")
