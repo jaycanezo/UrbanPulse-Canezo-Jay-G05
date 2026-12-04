@@ -11,5 +11,5 @@ urlpatterns = [
     path("", include("dashboard.urls")),
 ]
 
-if settings.DEBUG:
+if settings.DEBUG and not settings.USE_SUPABASE_STORAGE:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

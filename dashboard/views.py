@@ -7,6 +7,7 @@ from django.views.generic import TemplateView
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import CustomUser
 from reports.models import HazardReport
+from reports.routing import get_user_department, scope_reports_for_admin
 
 
 class RoleRedirectView(LoginRequiredMixin, View):
@@ -83,7 +84,10 @@ class AdminPanelView(RoleRequiredMixin, TemplateView):
         )
         context["recent_users"] = CustomUser.objects.order_by("-date_joined")[:6]
 
-        all_reports = HazardReport.objects.all()
+        assigned_department = get_user_department(self.request.user)
+        context["assigned_department"] = assigned_department
+
+        all_reports = scope_reports_for_admin(HazardReport.objects.all(), self.request.user)
         context["total_reports"] = all_reports.count()
         context["pending_reports"] = all_reports.filter(status=HazardReport.Status.PENDING).count()
         context["in_progress_reports"] = all_reports.filter(
@@ -98,7 +102,7 @@ class AdminPanelView(RoleRequiredMixin, TemplateView):
                     HazardReport.Status.SCHEDULED,
                 ]
             )
-            .select_related("barangay", "category")
+            .select_related("barangay", "category", "category__department")
             .annotate(vote_count=Count("votes", distinct=True))
             .order_by("-vote_count", "created_at")[:5]
         )

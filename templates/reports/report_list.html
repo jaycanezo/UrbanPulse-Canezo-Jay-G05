@@ -58,6 +58,7 @@
             <div class="report-main">
                 <div class="report-meta">
                     <span class="badge status-{{ report.status|lower }}">{{ report.get_status_display }}</span>
+                    <span class="badge {% if report.category.department %}badge-slate{% else %}badge-teal{% endif %}">{{ report.category.department_short }}</span>
                     <span><strong>Brgy. {{ report.barangay.name }}</strong></span>
                     <span>&bull;</span>
                     <span>{{ report.created_at|date:"M d, Y" }}</span>

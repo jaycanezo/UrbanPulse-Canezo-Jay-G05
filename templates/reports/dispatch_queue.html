@@ -6,22 +6,34 @@
     <div>
         <div class="page-meta">
             <span class="badge badge-amber">LGU Triage &amp; Dispatch</span>
+            {% if assigned_department %}
+                <span class="badge badge-slate">{{ assigned_department }}</span>
+            {% else %}
+                <span class="badge badge-slate">All Departments (Citywide)</span>
+            {% endif %}
         </div>
         <h1 class="page-title">Infrastructure Hazard Queue</h1>
         <p class="page-subtitle">
-            Prioritized by unresolved status and community power-up votes across barangays.
+            {% if assigned_department %}
+                Filtered to <strong>{{ assigned_department.name }}</strong> tickets and shared <em>Others</em> triage reports.
+            {% else %}
+                Prioritized by unresolved status and community power-up votes across all Cebu City departments and barangays.
+            {% endif %}
         </p>
-    </div>
-    <div class="hero-actions">
-        <a href="{% url 'admin_panel' %}" class="btn btn-secondary">Back to Console</a>
     </div>
 </section>
 
-<form method="get" class="card filter-bar" style="grid-template-columns: 1.2fr 1fr 1fr 1fr auto;">
+<form method="get" class="card filter-bar" style="grid-template-columns: {% if filter_form.department %}1.2fr 1fr 1fr 1fr 1fr auto{% else %}1.2fr 1fr 1fr 1fr auto{% endif %};">
     <div class="field-group">
         <label for="id_q" class="field-label">Search Landmark / Issue</label>
         <input type="text" name="q" id="id_q" value="{{ search_query }}" class="form-input" placeholder="Street, landmark, barangay...">
     </div>
+    {% if filter_form.department %}
+        <div class="field-group">
+            <label for="id_department" class="field-label">Department</label>
+            {{ filter_form.department }}
+        </div>
+    {% endif %}
     <div class="field-group">
         <label for="id_barangay" class="field-label">Barangay</label>
         {{ filter_form.barangay }}
@@ -46,6 +58,7 @@
             <thead>
                 <tr>
                     <th>Ticket</th>
+                    <th>Office</th>
                     <th>Barangay</th>
                     <th>Reporter</th>
                     <th>Power-Ups</th>
@@ -62,6 +75,11 @@
                             <div style="font-size: 0.78rem; color: var(--ink-muted);">
                                 {{ report.landmark_desc|truncatechars:70 }}
                             </div>
+                        </td>
+                        <td>
+                            <span class="badge {% if report.category.department %}badge-slate{% else %}badge-teal{% endif %}">
+                                {{ report.category.department_short }}
+                            </span>
                         </td>
                         <td>{{ report.barangay.name }}</td>
                         <td>
@@ -82,7 +100,7 @@
                     </tr>
                 {% empty %}
                     <tr>
-                        <td colspan="7" style="text-align: center; color: var(--ink-muted); padding: 1.5rem;">
+                        <td colspan="8" style="text-align: center; color: var(--ink-muted); padding: 1.5rem;">
                             No hazard reports match your filter criteria.
                         </td>
                     </tr>

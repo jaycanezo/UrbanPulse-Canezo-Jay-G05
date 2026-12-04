@@ -17,29 +17,26 @@
     </div>
     <div class="hero-actions">
         <a href="{% url 'report_create' %}" class="btn btn-primary">+ Report a Hazard</a>
-        <a href="{% url 'report_list' %}" class="btn btn-secondary">Community Feed</a>
     </div>
 </section>
 
 <section class="kpi-grid">
     <div class="kpi-card">
-        <span class="kpi-label">Jurisdiction</span>
-        <div class="kpi-value" style="font-size: 1.35rem;">
-            {% if user.barangay %}Brgy. {{ user.barangay }}{% else %}Not Set{% endif %}
-        </div>
-        <span class="kpi-meta">Default neighborhood profile</span>
-    </div>
-
-    <div class="kpi-card">
-        <span class="kpi-label">My Reports</span>
+        <span class="kpi-label">Total Reports</span>
         <div class="kpi-value">{{ my_reports_count }}</div>
-        <span class="kpi-meta">{{ my_pending_count }} pending &bull; {{ my_resolved_count }} resolved</span>
+        <span class="kpi-meta">Hazards you have submitted</span>
     </div>
 
     <div class="kpi-card">
-        <span class="kpi-label">Profile Setup</span>
-        <div class="kpi-value">{{ completion_pct }}%</div>
-        <span class="kpi-meta">{{ completed_steps }} of {{ total_steps }} steps complete</span>
+        <span class="kpi-label">Pending Review</span>
+        <div class="kpi-value">{{ my_pending_count }}</div>
+        <span class="kpi-meta">Awaiting LGU inspection</span>
+    </div>
+
+    <div class="kpi-card">
+        <span class="kpi-label">Resolved Issues</span>
+        <div class="kpi-value">{{ my_resolved_count }}</div>
+        <span class="kpi-meta">Completed public repairs</span>
     </div>
 </section>
 
@@ -87,10 +84,9 @@
             </div>
         {% else %}
             <div class="empty-state">
-                <p style="margin: 0 0 0.85rem; font-size: 0.92rem; color: var(--ink-secondary);">
-                    You haven't submitted any hazard reports yet. Spot a pothole, broken streetlight, or clogged drain? Submit it to your LGU now.
+                <p style="margin: 0; font-size: 0.92rem; color: var(--ink-secondary);">
+                    You haven't submitted any hazard reports yet. Use <strong>+ Report a Hazard</strong> above to notify your LGU of a neighborhood issue.
                 </p>
-                <a href="{% url 'report_create' %}" class="btn btn-primary">Submit Your First Report</a>
             </div>
         {% endif %}
     </div>

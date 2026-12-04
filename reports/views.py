@@ -1,8 +1,11 @@
+import csv
+
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Case, Count, IntegerField, Q, Value, When
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -12,8 +15,16 @@ from django.views.generic import CreateView, DeleteView, DetailView, ListView, U
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import CustomUser
 
-from .forms import AdminStatusUpdateForm, HazardReportForm, ReportFilterForm
+from .analytics import build_lgu_analytics
+from .forms import (
+    AdminReportRerouteForm,
+    AdminStatusUpdateForm,
+    AnalyticsFilterForm,
+    HazardReportForm,
+    ReportFilterForm,
+)
 from .models import HazardReport, PowerUpVote, ReportAttachment, TicketStatusHistory
+from .routing import can_admin_manage_report, get_user_department, scope_reports_for_admin
 
 
 def _filter_report_queryset(queryset, params):
@@ -45,7 +56,7 @@ class CommunityReportListView(RoleRequiredMixin, ListView):
 
     def get_queryset(self):
         qs = (
-            HazardReport.objects.select_related("user", "barangay", "category")
+            HazardReport.objects.select_related("user", "barangay", "category", "category__department")
             .prefetch_related("attachments")
             .annotate(vote_count=Count("votes", distinct=True))
         )
@@ -112,7 +123,7 @@ class HazardReportDetailView(LoginRequiredMixin, DetailView):
 
     def get_queryset(self):
         return (
-            HazardReport.objects.select_related("user", "barangay", "category")
+            HazardReport.objects.select_related("user", "barangay", "category", "category__department")
             .prefetch_related("attachments", "status_history__changed_by")
             .annotate(vote_count=Count("votes", distinct=True))
         )
@@ -133,6 +144,7 @@ class HazardReportDetailView(LoginRequiredMixin, DetailView):
             user=self.request.user, report=self.object
         ).exists()
         context["is_owner"] = self.object.user_id == self.request.user.pk
+        context["can_admin_manage"] = can_admin_manage_report(self.request.user, self.object)
         return context
 
 
@@ -284,7 +296,7 @@ class PowerUpVoteToggleView(RoleRequiredMixin, View):
 
 
 class DispatchQueueView(RoleRequiredMixin, ListView):
-    """LGU Admin queue prioritizing unresolved hazard reports by community votes."""
+    """LGU Admin queue prioritizing unresolved hazard reports scoped by assigned department."""
 
     allowed_role = CustomUser.Role.ADMIN
     template_name = "reports/dispatch_queue.html"
@@ -292,8 +304,11 @@ class DispatchQueueView(RoleRequiredMixin, ListView):
     paginate_by = 15
 
     def get_queryset(self):
+        assigned_department = get_user_department(self.request.user)
         qs = (
-            HazardReport.objects.select_related("user", "barangay", "category")
+            HazardReport.objects.select_related(
+                "user", "barangay", "category", "category__department"
+            )
             .annotate(
                 vote_count=Count("votes", distinct=True),
                 is_open=Case(
@@ -310,9 +325,12 @@ class DispatchQueueView(RoleRequiredMixin, ListView):
                 ),
             )
         )
+        qs = scope_reports_for_admin(qs, self.request.user)
+
         params = self.request.GET
         barangay_id = params.get("barangay")
         category_id = params.get("category")
+        department_id = params.get("department")
         status = params.get("status")
         query = (params.get("q") or "").strip()
 
@@ -320,6 +338,8 @@ class DispatchQueueView(RoleRequiredMixin, ListView):
             qs = qs.filter(barangay_id=int(barangay_id))
         if category_id and category_id.isdigit():
             qs = qs.filter(category_id=int(category_id))
+        if assigned_department is None and department_id and department_id.isdigit():
+            qs = qs.filter(category__department_id=int(department_id))
         if status and status in HazardReport.Status.values:
             qs = qs.filter(status=status)
         if query:
@@ -327,6 +347,8 @@ class DispatchQueueView(RoleRequiredMixin, ListView):
                 Q(landmark_desc__icontains=query)
                 | Q(barangay__name__icontains=query)
                 | Q(category__name__icontains=query)
+                | Q(category__department__code__icontains=query)
+                | Q(category__department__name__icontains=query)
             )
 
         sort = params.get("sort")
@@ -336,7 +358,13 @@ class DispatchQueueView(RoleRequiredMixin, ListView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["filter_form"] = ReportFilterForm(self.request.GET or None)
+        assigned_department = get_user_department(self.request.user)
+        context["assigned_department"] = assigned_department
+        context["filter_form"] = ReportFilterForm(
+            self.request.GET or None,
+            department_scope=assigned_department,
+            include_department_filter=(assigned_department is None),
+        )
         context["search_query"] = (self.request.GET.get("q") or "").strip()
         params = self.request.GET.copy()
         params.pop("page", None)
@@ -344,31 +372,58 @@ class DispatchQueueView(RoleRequiredMixin, ListView):
         return context
 
 
-class AdminReportResolveView(RoleRequiredMixin, View):
-    """LGU Admin workspace to review, update, and resolve a hazard ticket (BR-08)."""
+class _DepartmentReportAccessMixin(RoleRequiredMixin):
+    """Shared report loader enforcing department-based dispatch isolation."""
 
     allowed_role = CustomUser.Role.ADMIN
-    template_name = "reports/dispatch_resolve.html"
 
-    def _get_report(self, pk):
-        return get_object_or_404(
-            HazardReport.objects.select_related("user", "barangay", "category")
+    def _get_authorized_report(self, request, pk):
+        report = get_object_or_404(
+            HazardReport.objects.select_related(
+                "user", "barangay", "category", "category__department"
+            )
             .prefetch_related("attachments", "status_history__changed_by")
             .annotate(vote_count=Count("votes", distinct=True)),
             pk=pk,
         )
+        if not can_admin_manage_report(request.user, report):
+            raise PermissionDenied(
+                "This hazard report is routed to another LGU department."
+            )
+        return report
+
+
+class AdminReportResolveView(_DepartmentReportAccessMixin, View):
+    """LGU Admin workspace to review, update, and resolve a hazard ticket (BR-08)."""
+
+    template_name = "reports/dispatch_resolve.html"
+
+    def _render_workspace(self, request, report, status_form=None, reroute_form=None):
+        return render(
+            request,
+            self.template_name,
+            {
+                "report": report,
+                "form": status_form or AdminStatusUpdateForm(current_status=report.status),
+                "reroute_form": reroute_form
+                or AdminReportRerouteForm(
+                    current_category=report.category,
+                    current_status=report.status,
+                ),
+                "assigned_department": get_user_department(request.user),
+            },
+        )
 
     def get(self, request, pk, *args, **kwargs):
-        report = self._get_report(pk)
-        form = AdminStatusUpdateForm(current_status=report.status)
-        return render(request, self.template_name, {"report": report, "form": form})
+        report = self._get_authorized_report(request, pk)
+        return self._render_workspace(request, report)
 
     def post(self, request, pk, *args, **kwargs):
-        report = self._get_report(pk)
+        report = self._get_authorized_report(request, pk)
         form = AdminStatusUpdateForm(request.POST, current_status=report.status)
         if not form.is_valid():
             messages.error(request, "Please fix the errors in the status update form.")
-            return render(request, self.template_name, {"report": report, "form": form})
+            return self._render_workspace(request, report, status_form=form)
 
         new_status = form.cleaned_data["new_status"]
         remarks = form.cleaned_data["remarks"]
@@ -389,3 +444,219 @@ class AdminReportResolveView(RoleRequiredMixin, View):
             f"Report #{report.report_id} updated from {old_status} to {report.get_status_display()}.",
         )
         return redirect("dispatch_resolve", pk=report.pk)
+
+
+class AdminReportRerouteView(_DepartmentReportAccessMixin, View):
+    """Allows authorized LGU staff to reclassify and reroute a misfiled hazard report."""
+
+    template_name = "reports/dispatch_resolve.html"
+
+    def post(self, request, pk, *args, **kwargs):
+        report = self._get_authorized_report(request, pk)
+        reroute_form = AdminReportRerouteForm(
+            request.POST,
+            current_category=report.category,
+            current_status=report.status,
+        )
+        if not reroute_form.is_valid():
+            messages.error(request, "Please fix the errors in the reroute form.")
+            return render(
+                request,
+                self.template_name,
+                {
+                    "report": report,
+                    "form": AdminStatusUpdateForm(current_status=report.status),
+                    "reroute_form": reroute_form,
+                    "assigned_department": get_user_department(request.user),
+                },
+            )
+
+        old_category = report.category
+        old_dept = old_category.department_short
+        new_category = reroute_form.cleaned_data["new_category"]
+        new_dept = new_category.department_short
+        reason = reroute_form.cleaned_data["reroute_remarks"]
+
+        with transaction.atomic():
+            report.category = new_category
+            report.save(update_fields=["category", "updated_at"])
+            TicketStatusHistory.objects.create(
+                report=report,
+                changed_by=request.user,
+                old_status=report.status,
+                new_status=report.status,
+                remarks=(
+                    f"Rerouted from {old_category.name} ({old_dept}) "
+                    f"to {new_category.name} ({new_dept}): {reason}"
+                ),
+            )
+
+        messages.success(
+            request,
+            f"Report #{report.report_id} rerouted to {new_category.name} ({new_dept}).",
+        )
+        if can_admin_manage_report(request.user, report):
+            return redirect("dispatch_resolve", pk=report.pk)
+        return redirect("dispatch_queue")
+
+
+class LGUAnalyticsView(RoleRequiredMixin, View):
+    """Multi-table LGU analytical summary dashboard with CSV export."""
+
+    allowed_role = CustomUser.Role.ADMIN
+    template_name = "reports/analytics.html"
+
+    def _export_csv(self, analytics: dict) -> HttpResponse:
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="urbanpulse-lgu-analytics.csv"'
+        writer = csv.writer(response)
+
+        summary = analytics["summary"]
+        writer.writerow(["Urban Pulse — LGU Analytical Summary Report"])
+        writer.writerow(
+            [
+                "Scope",
+                str(analytics["assigned_department"])
+                if analytics["assigned_department"]
+                else "All Departments (Citywide)",
+            ]
+        )
+        writer.writerow([])
+
+        writer.writerow(["Overall Summary"])
+        writer.writerow(
+            [
+                "Total Tickets",
+                "Active Backlog",
+                "Resolved Tickets",
+                "Cancelled Tickets",
+                "Resolution Rate (%)",
+                "Avg Resolution Turnaround",
+                "Total Power-Up Votes",
+            ]
+        )
+        writer.writerow(
+            [
+                summary["total_tickets"],
+                summary["active_tickets"],
+                summary["resolved_tickets"],
+                summary["cancelled_tickets"],
+                summary["resolution_rate"],
+                summary["avg_turnaround_display"],
+                summary["total_votes"],
+            ]
+        )
+        writer.writerow([])
+
+        writer.writerow(["Department Performance"])
+        writer.writerow(
+            [
+                "Code",
+                "Department",
+                "Total Tickets",
+                "Open",
+                "Resolved",
+                "Resolution Rate (%)",
+                "Avg Turnaround",
+                "Power-Ups",
+            ]
+        )
+        for row in analytics["by_department"]:
+            writer.writerow(
+                [
+                    row["code"],
+                    row["name"],
+                    row["total"],
+                    row["open_count"],
+                    row["resolved_count"],
+                    row["resolution_rate"],
+                    row["avg_turnaround_display"],
+                    row["vote_count"],
+                ]
+            )
+        writer.writerow([])
+
+        writer.writerow(["Hazard Frequency per Category"])
+        writer.writerow(
+            [
+                "Category",
+                "Department",
+                "Total Tickets",
+                "Share (%)",
+                "Open",
+                "Resolved",
+                "Resolution Rate (%)",
+                "Avg Turnaround",
+                "Power-Ups",
+            ]
+        )
+        for row in analytics["by_category"]:
+            writer.writerow(
+                [
+                    row["name"],
+                    row["department_code"],
+                    row["total"],
+                    row["freq_pct"],
+                    row["open_count"],
+                    row["resolved_count"],
+                    row["resolution_rate"],
+                    row["avg_turnaround_display"],
+                    row["vote_count"],
+                ]
+            )
+        writer.writerow([])
+
+        writer.writerow(["Hazard Frequency per Barangay"])
+        writer.writerow(
+            [
+                "Barangay",
+                "District",
+                "Total Tickets",
+                "Share (%)",
+                "Open",
+                "Resolved",
+                "Resolution Rate (%)",
+                "Avg Turnaround",
+                "Power-Ups",
+            ]
+        )
+        for row in analytics["by_barangay"]:
+            writer.writerow(
+                [
+                    row["name"],
+                    row["district_code"],
+                    row["total"],
+                    row["freq_pct"],
+                    row["open_count"],
+                    row["resolved_count"],
+                    row["resolution_rate"],
+                    row["avg_turnaround_display"],
+                    row["vote_count"],
+                ]
+            )
+        return response
+
+    def get(self, request, *args, **kwargs):
+        analytics = build_lgu_analytics(request.user, request.GET)
+        if request.GET.get("export") == "csv":
+            return self._export_csv(analytics)
+
+        assigned_department = analytics["assigned_department"]
+        filter_form = AnalyticsFilterForm(
+            request.GET or None,
+            department_scope=assigned_department,
+            include_department_filter=(assigned_department is None),
+        )
+        params = request.GET.copy()
+        params.pop("export", None)
+        export_query = params.urlencode()
+
+        return render(
+            request,
+            self.template_name,
+            {
+                **analytics,
+                "filter_form": filter_form,
+                "export_query": export_query,
+            },
+        )

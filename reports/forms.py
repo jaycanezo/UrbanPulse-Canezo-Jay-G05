@@ -3,7 +3,8 @@ from django.core.validators import FileExtensionValidator
 
 from accounts.forms import _CivicValidatedFormMixin, _style_form_fields
 
-from .models import Barangay, HazardCategory, HazardReport
+from .models import Barangay, Department, HazardCategory, HazardReport
+from .routing import ordered_categories_queryset
 from .validators import validate_attachment_file, validate_dispatch_remarks, validate_landmark_desc
 
 
@@ -42,7 +43,7 @@ class HazardReportForm(_CivicValidatedFormMixin, forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields["barangay"].queryset = Barangay.objects.all()
         self.fields["barangay"].empty_label = "Select your barangay"
-        self.fields["category"].queryset = HazardCategory.objects.all()
+        self.fields["category"].queryset = ordered_categories_queryset()
         self.fields["category"].empty_label = "Select hazard type"
         _style_form_fields(
             self,
@@ -96,7 +97,7 @@ class ReportFilterForm(forms.Form):
         empty_label="All Barangays",
     )
     category = forms.ModelChoiceField(
-        queryset=HazardCategory.objects.all(),
+        queryset=HazardCategory.objects.none(),
         required=False,
         empty_label="All Categories",
     )
@@ -109,8 +110,109 @@ class ReportFilterForm(forms.Form):
         required=False,
     )
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, department_scope=None, include_department_filter=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["category"].queryset = ordered_categories_queryset(department=department_scope)
+        if include_department_filter:
+            self.fields["department"] = forms.ModelChoiceField(
+                queryset=Department.objects.all(),
+                required=False,
+                empty_label="All Departments",
+            )
+        _style_form_fields(self)
+
+
+class _RerouteCategoryChoiceField(forms.ModelChoiceField):
+    """Category dropdown showing each hazard alongside its responsible LGU department."""
+
+    def label_from_instance(self, obj):
+        return f"{obj.name} ({obj.department_short})"
+
+
+class AdminReportRerouteForm(_CivicValidatedFormMixin, forms.Form):
+    """LGU Staff form to reclassify a misfiled report and reroute it to the right department."""
+
+    new_category = _RerouteCategoryChoiceField(
+        label="Correct Hazard Category",
+        queryset=HazardCategory.objects.none(),
+        empty_label="Select correct hazard category",
+    )
+    reroute_remarks = forms.CharField(
+        label="Reason for Rerouting",
+        required=True,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 3,
+                "minlength": "5",
+                "maxlength": "500",
+                "placeholder": "Explain why this ticket is being reassigned to another category or department...",
+            }
+        ),
+    )
+
+    def __init__(self, *args, current_category=None, current_status=None, **kwargs):
+        self.current_category = current_category
+        self.current_status = current_status
+        super().__init__(*args, **kwargs)
+        self.fields["new_category"].queryset = ordered_categories_queryset()
+        _style_form_fields(self)
+
+    def clean_reroute_remarks(self):
+        cleaned = " ".join((self.cleaned_data.get("reroute_remarks") or "").split())
+        if not cleaned:
+            raise forms.ValidationError("Please provide a reason for rerouting this ticket.")
+        validate_dispatch_remarks(cleaned)
+        return cleaned
+
+    def clean(self):
+        cleaned_data = super().clean()
+        new_category = cleaned_data.get("new_category")
+
+        if self.current_status in {HazardReport.Status.RESOLVED, HazardReport.Status.CANCELLED}:
+            raise forms.ValidationError(
+                "Resolved or cancelled tickets are closed and cannot be rerouted."
+            )
+
+        if new_category and self.current_category and new_category.pk == self.current_category.pk:
+            self.add_error(
+                "new_category",
+                "Please select a different hazard category than the current one.",
+            )
+        return cleaned_data
+
+
+class AnalyticsFilterForm(forms.Form):
+    """Filter form for the LGU Analytical Summary Reports dashboard."""
+
+    period = forms.ChoiceField(
+        choices=[
+            ("", "All Time"),
+            ("7", "Last 7 Days"),
+            ("30", "Last 30 Days"),
+            ("90", "Last 90 Days"),
+        ],
+        required=False,
+    )
+    barangay = forms.ModelChoiceField(
+        queryset=Barangay.objects.all(),
+        required=False,
+        empty_label="All Barangays",
+    )
+    category = forms.ModelChoiceField(
+        queryset=HazardCategory.objects.none(),
+        required=False,
+        empty_label="All Categories",
+    )
+
+    def __init__(self, *args, department_scope=None, include_department_filter=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["category"].queryset = ordered_categories_queryset(department=department_scope)
+        if include_department_filter:
+            self.fields["department"] = forms.ModelChoiceField(
+                queryset=Department.objects.all(),
+                required=False,
+                empty_label="All Departments",
+            )
         _style_form_fields(self)
 
 
