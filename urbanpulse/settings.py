@@ -151,9 +151,9 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
 # Supabase Storage for persistent cloud media hosting (profile_photo & report_attachment)
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
-SUPABASE_STORAGE_BUCKET = os.environ.get("SUPABASE_STORAGE_BUCKET", "urbanpulse-media").strip()
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().strip("\"'").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip().strip("\"'")
+SUPABASE_STORAGE_BUCKET = os.environ.get("SUPABASE_STORAGE_BUCKET", "urbanpulse-media").strip().strip("\"'")
 USE_SUPABASE_STORAGE = bool(SUPABASE_URL and SUPABASE_KEY and SUPABASE_STORAGE_BUCKET)
 
 STORAGES = {
@@ -217,3 +217,32 @@ if IS_HOSTED_HTTPS:
     SECURE_HSTS_SECONDS = 31536000
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "verbose": {
+            "format": "[{levelname}] {asctime} {name}: {message}",
+            "style": "{",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "verbose",
+        },
+    },
+    "loggers": {
+        "django.request": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+        "urbanpulse": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+    },
+}
