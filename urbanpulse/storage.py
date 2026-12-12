@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 import posixpath
 import re
@@ -12,6 +13,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import Storage
 from django.utils.deconstruct import deconstructible
 
+logger = logging.getLogger(__name__)
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -26,11 +28,22 @@ class SupabaseStorage(Storage):
         bucket_name: str | None = None,
         timeout: int = 30,
     ):
-        self.supabase_url = (supabase_url or getattr(settings, "SUPABASE_URL", "")).strip().rstrip("/")
-        self.supabase_key = (supabase_key or getattr(settings, "SUPABASE_KEY", "")).strip()
+        self.supabase_url = (
+            (supabase_url or getattr(settings, "SUPABASE_URL", ""))
+            .strip()
+            .strip("\"'")
+            .rstrip("/")
+        )
+        self.supabase_key = (
+            (supabase_key or getattr(settings, "SUPABASE_KEY", ""))
+            .strip()
+            .strip("\"'")
+        )
         self.bucket_name = (
-            bucket_name or getattr(settings, "SUPABASE_STORAGE_BUCKET", "urbanpulse-media")
-        ).strip()
+            (bucket_name or getattr(settings, "SUPABASE_STORAGE_BUCKET", "urbanpulse-media"))
+            .strip()
+            .strip("\"'")
+        )
         self.timeout = timeout
 
     def _require_config(self) -> None:
@@ -84,12 +97,24 @@ class SupabaseStorage(Storage):
 
         return f"{prefix}{safe_stem}{suffix}{safe_ext}"
 
+    @staticmethod
+    def _key_kind(key: str) -> str:
+        if key.startswith("sb_secret_"):
+            return "sb_secret"
+        if key.startswith("sb_publishable_"):
+            return "sb_publishable"
+        if key.startswith("eyJ"):
+            return "jwt"
+        return "other"
+
     def upload_bytes(self, name: str, payload: bytes, content_type: str | None = None) -> str:
         """Upload raw bytes directly to a normalized key in Supabase Storage (upsert enabled)."""
         self._require_config()
         normalized = self._normalize_name(name)
         guessed_type, _ = mimetypes.guess_type(normalized)
-        mime_type = content_type or guessed_type or "application/octet-stream"
+        mime_type = (content_type or guessed_type or "application/octet-stream").strip().lower()
+        if mime_type == "image/jpg":
+            mime_type = "image/jpeg"
 
         req = urllib.request.Request(
             url=self._object_endpoint(normalized),
@@ -100,19 +125,43 @@ class SupabaseStorage(Storage):
                     "Content-Type": mime_type,
                     "x-upsert": "true",
                     "Cache-Control": "max-age=3600",
+                    "User-Agent": "UrbanPulse-Server/1.0",
                 }
             ),
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 if resp.status >= 400:
+                    logger.error(
+                        "Supabase Storage upload returned HTTP %s (url=%s, bucket=%s, key_kind=%s)",
+                        resp.status,
+                        self.supabase_url,
+                        self.bucket_name,
+                        self._key_kind(self.supabase_key),
+                    )
                     raise RuntimeError(f"Supabase Storage upload failed with HTTP {resp.status}.")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
+            logger.error(
+                "Supabase Storage upload HTTPError %s (url=%s, bucket=%s, key_kind=%s, mime=%s): %s",
+                exc.code,
+                self.supabase_url,
+                self.bucket_name,
+                self._key_kind(self.supabase_key),
+                mime_type,
+                detail,
+            )
             raise RuntimeError(
                 f"Supabase Storage upload failed (HTTP {exc.code}): {detail}"
             ) from exc
         except urllib.error.URLError as exc:
+            logger.error(
+                "Supabase Storage upload URLError (url=%s, bucket=%s, key_kind=%s): %s",
+                self.supabase_url,
+                self.bucket_name,
+                self._key_kind(self.supabase_key),
+                exc.reason,
+            )
             raise RuntimeError(f"Could not reach Supabase Storage: {exc.reason}") from exc
 
         return normalized
